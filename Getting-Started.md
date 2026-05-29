@@ -158,31 +158,15 @@ namespace MyFirstMvpApp
 
 ---
 
-## 3. ボタンとアクションを足す
+## 3. ボタンとイベントを足す
 
 次に **ボタンを 1 つ追加し、クリックで挨拶メッセージを更新** します。
-この拡張で、フレームワークの中核機能である **ViewAction システム** に触れます。
+標準的な MVP では、**View がイベントを公開し、Presenter がそれを購読する** ことでユーザー操作を伝達します。Form は WinForms の `Button.Click` を受け取り、自分のインターフェイス上のイベントに変換するだけです。
 
-### 3.1 アクションを定義する
-
-```csharp
-using WinformsMVP.MVP.ViewActions;
-
-namespace MyFirstMvpApp
-{
-    public static class MainActions
-    {
-        public static readonly ViewAction Greet = ViewAction.Create("Main.Greet");
-    }
-}
-```
-
-`ViewAction` は不変な「アクション識別子」です。文字列リテラルをそのまま使うのではなく、必ず静的クラスで定数として宣言します。
-
-### 3.2 View インターフェイスを拡張する
+### 3.1 View インターフェイスを拡張する
 
 ```csharp
-using WinformsMVP.MVP.ViewActions;
+using System;
 using WinformsMVP.MVP.Views;
 
 namespace MyFirstMvpApp
@@ -190,17 +174,20 @@ namespace MyFirstMvpApp
     public interface IMainView : IWindowView
     {
         string WelcomeMessage { get; set; }
-        string UserName { get; set; }
-        bool HasUserName { get; }
+        string UserName { get; }
 
-        ViewActionBinder ActionBinder { get; }
+        event EventHandler GreetClicked;
     }
 }
 ```
 
-`ActionBinder` プロパティは Form が内部で構成した「コントロール ⇔ アクション」のバインディングを Presenter に渡す窓口です (Presenter 側からはバインドの中身を直接見ない)。
+**ポイント**
 
-### 3.3 Presenter にハンドラを登録する
+- `UserName` は読み取り専用プロパティ (Presenter が入力値を取得するため)。
+- `GreetClicked` は View が公開する **抽象的なイベント**。Presenter は「Button」を知らずに「挨拶が要求された」という意図だけを受け取る。
+- `Button` 等の WinForms 型はインターフェイスに露出させない。
+
+### 3.2 Presenter で View のイベントを購読する
 
 ```csharp
 public class MainPresenter : WindowPresenterBase<IMainView>
@@ -208,6 +195,123 @@ public class MainPresenter : WindowPresenterBase<IMainView>
     protected override void OnInitialize()
     {
         View.WelcomeMessage = "Enter your name and press the button.";
+    }
+
+    protected override void OnViewAttached()
+    {
+        View.GreetClicked += OnGreetClicked;
+    }
+
+    private void OnGreetClicked(object sender, EventArgs e)
+    {
+        View.WelcomeMessage = $"Hello, {View.UserName}!";
+    }
+}
+```
+
+**ポイント**
+
+- `OnViewAttached()` は View が presenter にアタッチされた直後に呼ばれるフック。ここで View のイベントを購読する。
+- Presenter は `Button` の存在を知らない。「`GreetClicked` が起きたら何をするか」だけを書く。
+
+### 3.3 Form (View 実装) を更新する
+
+```csharp
+public class MainForm : Form, IMainView
+{
+    private readonly Label _welcomeLabel;
+    private readonly TextBox _nameTextBox;
+    private readonly Button _greetButton;
+
+    public event EventHandler GreetClicked;
+
+    public MainForm()
+    {
+        Text = "My First MVP App";
+        Size = new Size(480, 280);
+        StartPosition = FormStartPosition.CenterScreen;
+
+        _welcomeLabel = new Label { /* ... */ };
+        _nameTextBox = new TextBox { /* ... */ };
+        _greetButton = new Button { Text = "Greet" };
+
+        Controls.Add(_welcomeLabel);
+        Controls.Add(_nameTextBox);
+        Controls.Add(_greetButton);
+
+        // Translate WinForms Button.Click into the abstract GreetClicked event.
+        _greetButton.Click += (s, e) => GreetClicked?.Invoke(this, EventArgs.Empty);
+    }
+
+    public string WelcomeMessage
+    {
+        get => _welcomeLabel.Text;
+        set => _welcomeLabel.Text = value;
+    }
+
+    public string UserName => _nameTextBox.Text;
+}
+```
+
+これで Greet ボタンをクリックすると、入力された名前で挨拶メッセージが更新されます。Presenter は `Button` を直接見ることなくユーザー操作を扱え、Form は UI の詳細を内部に閉じ込めたままです。これが **最も基本的な MVP** のスタイルです。
+
+> 💡 ボタンが複数のコントロール (Button + MenuItem 等) と連動したり、入力状態に応じて Enabled を自動制御したい場合は、次の §4 で紹介する **ViewAction システム** が便利です。本 Getting Started は §3 のイベントベースで十分動くため、§4 はオプションとして読んでください。
+
+---
+
+## 4. (オプション) ViewAction で書き換える
+
+§3 のサンプルは、ボタン 1 個・ハンドラ 1 個の単純なケースには十分です。一方、次のような場面ではフレームワークの **ViewAction システム** を使うとより宣言的・少コードで書けます。
+
+- 同じアクションを複数のコントロール (Button + MenuItem + ToolStripButton 等) に同時にバインドしたい
+- 入力状態に応じてボタンの `Enabled` を自動制御したい (`CanExecute` 述語)
+- ディスパッチに横断的な処理 (監査・ロギング・性能計測等) を挟みたい
+
+ここでは §3 と同じ「名前を入力して Greet」のサンプルを ViewAction 版で書き直し、差分を確認します。
+
+### 4.1 ViewAction を定義する
+
+```csharp
+using WinformsMVP.MVP.ViewActions;
+
+public static class MainActions
+{
+    public static readonly ViewAction Greet = ViewAction.Create("Main.Greet");
+}
+```
+
+`ViewAction` は不変な「アクション識別子」です。文字列リテラル直書きを避け、必ず静的クラスで定数として宣言します。
+
+### 4.2 View インターフェイス
+
+イベントの代わりに **`ActionBinder` プロパティ** を公開します。`UserNameChanged` だけは `CanExecute` 再評価のために残します。
+
+```csharp
+public interface IMainView : IWindowView
+{
+    string WelcomeMessage { get; set; }
+    string UserName { get; }
+    bool HasUserName { get; }
+
+    ViewActionBinder ActionBinder { get; }
+    event EventHandler UserNameChanged;
+}
+```
+
+### 4.3 Presenter
+
+```csharp
+public class MainPresenter : WindowPresenterBase<IMainView>
+{
+    protected override void OnInitialize()
+    {
+        View.WelcomeMessage = "Enter your name and press the button.";
+    }
+
+    protected override void OnViewAttached()
+    {
+        // Re-evaluate CanExecute when the input changes.
+        View.UserNameChanged += (s, e) => Dispatcher.RaiseCanExecuteChanged();
     }
 
     protected override void RegisterViewActions()
@@ -228,43 +332,29 @@ public class MainPresenter : WindowPresenterBase<IMainView>
 }
 ```
 
-**ポイント**
-
-- `RegisterViewActions()` でアクションキーとハンドラ・`CanExecute` 条件を登録するだけ。
-- Presenter は `Button` を知らない。「`Greet` アクションが起きたら何をするか」だけを書く。
-
-### 3.4 Form を更新する
+### 4.4 Form
 
 ```csharp
 public class MainForm : Form, IMainView
 {
-    private readonly Label _welcomeLabel;
-    private readonly TextBox _nameTextBox;
-    private readonly Button _greetButton;
+    // _welcomeLabel, _nameTextBox, _greetButton — same as §3
+
     private readonly ViewActionBinder _binder;
+
+    public ViewActionBinder ActionBinder => _binder;
+    public event EventHandler UserNameChanged;
 
     public MainForm()
     {
-        Text = "My First MVP App";
-        Size = new Size(480, 280);
-        StartPosition = FormStartPosition.CenterScreen;
-
-        _welcomeLabel = new Label { /* ... */ };
-        _nameTextBox = new TextBox { /* ... */ };
-        _greetButton = new Button { Text = "Greet" };
-
-        Controls.Add(_welcomeLabel);
-        Controls.Add(_nameTextBox);
-        Controls.Add(_greetButton);
+        // ... same layout setup as §3 ...
 
         _binder = new ViewActionBinder();
         _binder.Add(MainActions.Greet, _greetButton);
+        // Easy to add more controls — e.g. a menu item bound to the same action:
+        // _binder.Add(MainActions.Greet, _greetMenuItem);
 
-        // Notify the dispatcher when the input changes so CanExecute reruns.
         _nameTextBox.TextChanged += (s, e) => UserNameChanged?.Invoke(this, EventArgs.Empty);
     }
-
-    public event EventHandler UserNameChanged;
 
     public string WelcomeMessage
     {
@@ -272,40 +362,35 @@ public class MainForm : Form, IMainView
         set => _welcomeLabel.Text = value;
     }
 
-    public string UserName
-    {
-        get => _nameTextBox.Text;
-        set => _nameTextBox.Text = value;
-    }
-
+    public string UserName => _nameTextBox.Text;
     public bool HasUserName => !string.IsNullOrWhiteSpace(_nameTextBox.Text);
-
-    public ViewActionBinder ActionBinder => _binder;
-}
-```
-
-### 3.5 状態変化を Presenter に伝える
-
-`HasUserName` が変わったら `CanExecute` を再評価する必要があります。Presenter で View のイベントを購読しましょう。
-
-```csharp
-protected override void OnViewAttached()
-{
-    View.UserNameChanged += (s, e) => Dispatcher.RaiseCanExecuteChanged();
 }
 ```
 
 これで、テキストボックスが空のときは **Greet ボタンが自動的に無効化** され、何か入力すると有効になります。手動の `Enabled = false` 制御は一切不要です。
 
+### イベント版 (§3) との違い
+
+| 観点 | イベント (§3) | ViewAction (§4) |
+|------|------|------|
+| 1 ボタン 1 ハンドラの単純構成 | 最小コード | やや冗長 (Action 定義が必要) |
+| 同じアクションを Button + MenuItem 等に同時バインド | 各コントロールで購読・転送 | `_binder.Add(action, c1, c2, ...)` 1 行 |
+| Enabled 自動制御 | 手動 (`button.Enabled = ...`) | 宣言的 (`canExecute: () => ...`) |
+| ディスパッチに横断処理を挟む | ハンドラ毎に書く | Middleware で集約 |
+
+**どちらを使えばいいか:** まずは §3 のイベントベースで始め、上記の必要性が出てきたタイミングで ViewAction に乗り換えてください。フレームワークはどちらも公式サポートします。
+
+詳細は [ViewAction システム](Reference-ViewAction-System) を参照してください。
+
 ---
 
-## 4. サービスを使う
+## 5. サービスを使う
 
 最後に **メッセージダイアログ** を表示します。
 Presenter から `MessageBox.Show()` を直接呼ぶのは **MVP 違反** です。代わりに `Messages` プロパティ越しに `IMessageService` を使います。
 
 ```csharp
-private void OnGreet()
+private void OnGreetClicked(object sender, EventArgs e)
 {
     Messages.ShowInfo($"Hello, {View.UserName}!", "Greeting");
 }
@@ -355,9 +440,9 @@ register.RegisterFromAssembly(Assembly.GetExecutingAssembly());
 
 詳しくは [ViewMappingRegister](Reference-ViewMappingRegister) を参照してください。
 
-**ボタンが常に無効のまま (`CanExecute` が `false` 固定)**
+**ボタンが常に無効のまま (`CanExecute` が `false` 固定)** — *ViewAction を使う場合のみ*
 
-`CanExecute` が依存する状態 (例: `View.HasUserName`) が変化したことを Dispatcher に伝えていません。View のイベントを購読し、`Dispatcher.RaiseCanExecuteChanged()` を呼んでください (本ページ 3.5 節を参照)。
+`CanExecute` が依存する状態 (例: `View.HasUserName`) が変化したことを Dispatcher に伝えていません。View のイベントを購読し、`Dispatcher.RaiseCanExecuteChanged()` を呼んでください。詳細は [ViewAction システム](Reference-ViewAction-System) を参照してください。
 
 **`MessageBox.Show()` を Presenter から呼んでテストできない**
 
