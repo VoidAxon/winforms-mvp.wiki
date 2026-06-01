@@ -90,10 +90,10 @@ C# 8.0+ の場合は record や `INotifyPropertyChanged` 自動生成ライブ�
 
 ### フレームワーク提供の `BindableBase`
 
-繰り返しの `INotifyPropertyChanged` 実装を省くため、フレームワークは `BindableBase` 基底クラスを提供します (`WinformsMVP.Core.Models` 名前空間)。
+繰り返しの `INotifyPropertyChanged` 実装を省くため、フレームワークは `BindableBase` 基底クラスを提供します (`WinformsMVP.MVP.Models` 名前空間)。
 
 ```csharp
-using WinformsMVP.Core.Models;
+using WinformsMVP.MVP.Models;
 
 public class UserModel : BindableBase
 {
@@ -347,7 +347,7 @@ pictureBox.BindImageLocation(model, m => m.AvatarUrl);
 複数の RadioButton を 1 つのプロパティに連動させる場合は、`BindRadioGroup` 拡張メソッドが便利です。各 RadioButton と「対応する値」のペアを列挙してバインドします。
 
 ```csharp
-using WinformsMVP.Core.Models;
+using WinformsMVP.MVP.Models;
 
 public enum Priority { Low, Medium, High }
 
@@ -521,4 +521,4 @@ button.BindProperty(model, m => m.CanSubmit, nameof(button.Enabled));
 - [MVP パターンとは](Concept-MVP-Pattern) — View 実装の責務範囲
 - [Reference-ChangeTracker](Reference-ChangeTracker) — バインドされたモデルの変更追跡
 - サンプル:
-  - `src/WinformsMVP.Samples/ToDoDemo/` — Data Binding の実例
+  - `samples/WinformsMVP.Samples/ToDoDemo/` — Data Binding の実例
