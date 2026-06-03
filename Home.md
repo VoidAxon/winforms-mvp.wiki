@@ -32,6 +32,7 @@ WinForms アプリケーションのための **Model-View-Presenter** フレー
 フレームワークが「なぜそうなっているか」を解説します。
 
 - [MVP パターンとは](Concept-MVP-Pattern) — MVC との違い、Supervising Controller パターン
+- [Presenter の責務と肥大化の防止](Concept-Presenter-Responsibilities) — 痩せた監督、Fat Presenter の防ぎ方
 - [アーキテクチャ概観](Concept-Architecture-Overview) — フレームワーク全体図、コンポーネントの関係
 - [ウィンドウクローズモデル](Concept-Window-Closing-Model) — Push / Pull 二方向の設計思想
 
@@ -65,6 +66,7 @@ WinForms アプリケーションのための **Model-View-Presenter** フレー
 - [Presenter をテストする](HowTo-Test-A-Presenter) — モック、テストパターン
 - [従来の WinForms から移行する](HowTo-Migrate-From-Legacy-WinForms) — 段階的なリファクタリング
 - [エラー処理戦略](HowTo-Handle-Errors) — `IMessageService` / `InteractionResult<T>` / グローバルハンドラ
+- [リリースする](HowTo-Release) — タグ駆動で GitHub Packages へ発行 + GitHub Release 作成
 
 ---
 
@@ -85,8 +87,8 @@ WinForms アプリケーションのための **Model-View-Presenter** フレー
 ## 外部リンク
 
 - [GitHub リポジトリ](https://github.com/VoidAxon/winforms-mvp) — ソースコード
-- [サンプルコード](https://github.com/VoidAxon/winforms-mvp/tree/master/src/WinformsMVP.Samples) — 全サンプル
-- [テストプロジェクト](https://github.com/VoidAxon/winforms-mvp/tree/master/src/WinformsMVP.Samples.Tests) — xUnit テスト
+- [サンプルコード](https://github.com/VoidAxon/winforms-mvp/tree/master/samples/WinformsMVP.Samples) — 全サンプル
+- [テストプロジェクト](https://github.com/VoidAxon/winforms-mvp/tree/master/tests/WinformsMVP.Samples.Tests) — xUnit テスト
 
 ---
 
