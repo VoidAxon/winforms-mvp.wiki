@@ -25,7 +25,7 @@ Presenter は `MessageBox.Show()` や `new OpenFileDialog()` を直接呼びま�
 
 ## 全体構成
 
-サービスはすべて `ICommonServices` から取得できます。`PlatformServices.Default` (シングルトン) が実体を保持します。
+サービスはすべて `IPlatformServices` から取得できます。`PlatformServices.Default` (シングルトン) が実体を保持します。
 
 | サービス | インターフェイス | 用途 |
 |---------|---------------|----|
@@ -135,7 +135,7 @@ private void OnImport()
         Title = "Select a file to import",
     });
 
-    if (result.IsSuccess)
+    if (result.IsOk)
     {
         var path = result.Value;
         ImportFile(path);
@@ -242,7 +242,7 @@ private void OnOpenEditor()
                           .WithParam(parameters)
                           .ShowAsModal<UserResult>();
 
-    if (result.IsSuccess)
+    if (result.IsOk)
         ReloadList();
 }
 ```
@@ -259,11 +259,11 @@ private void OnOpenEditor()
 ```csharp
 public class InteractionResult<T>
 {
-    public bool IsSuccess   { get; }
+    public bool IsOk   { get; }
     public bool IsCancelled { get; }
     public bool IsError     { get; }
 
-    public T      Value        { get; }   // IsSuccess のとき有効
+    public T      Value        { get; }   // IsOk のとき有効
     public string ErrorMessage { get; }   // IsError のとき有効
     public Exception Exception { get; }   // IsError のとき有効 (任意)
 
@@ -294,7 +294,7 @@ public InteractionResult<Customer> LoadCustomer(int customerId)
 
 // 呼び出し側
 var result = LoadCustomer(id);
-if (result.IsSuccess)
+if (result.IsOk)
     View.Customer = result.Value;
 else
     Messages.ShowError(result.ErrorMessage, "Error");
@@ -313,7 +313,7 @@ else
 | `Files` | `IFileService` | ファイル I/O |
 | `Logger` | `ILogger` | ロギング |
 | `Navigator` | `IWindowNavigator` | ウィンドウ表示 |
-| `Platform` | `ICommonServices` | 上記すべてを束ねるコンテナ。カスタムサービスを取得する場合に使用 |
+| `Platform` | `IPlatformServices` | 上記すべてを束ねるコンテナ。カスタムサービスを取得する場合に使用 |
 
 業務固有のサービス (`IUserRepository`、`IOrderService` 等) は通常通り **コンストラクタ注入** で受け取ります。DI パターンの選び分けは [Dependency Injection](Reference-DependencyInjection) を参照。
 
@@ -370,7 +370,7 @@ public void OnSave_ShowsSuccessMessage()
     presenter.Dispatcher.Dispatch(CommonActions.Save);
 
     Assert.True(mockPlatform.MessageService.InfoMessageShown);
-    Assert.Contains("Saved", mockPlatform.MessageService.LastInfoMessage);
+    Assert.True(mockPlatform.MessageService.HasCall(MessageType.Info, "Saved"));
 }
 ```
 
@@ -378,10 +378,10 @@ public void OnSave_ShowsSuccessMessage()
 
 | サービスのモック | 検証用プロパティ |
 |---------------|--------------|
-| `MockMessageService` | `InfoMessageShown` / `WarningMessageShown` / `ErrorMessageShown` / `LastInfoMessage` / `ConfirmYesNoResult` (= 戻り値設定) |
-| `MockDialogProvider` | `OpenFileDialogResult` / `SaveFileDialogResult` (= 戻り値設定) / `WasShown` |
-| `MockFileService` | `Files` (in-memory dictionary) / `ReadCount` / `WriteCount` |
-| `MockWindowNavigator` | `ShownPresenters` / `LastParameter` / `SetupModalResult(...)` |
+| `MockMessageService` | `InfoMessageShown` / `WarningMessageShown` / `ErrorMessageShown` / `ConfirmDialogShown` / `Calls` / `GetLastCall().Message` / `HasCall(type, contains)` / `ConfirmYesNoResult` (= 戻り値設定) |
+| `MockDialogProvider` | `OpenFileDialogResult` / `SaveFileDialogResult` / `FolderBrowserDialogResult` / `PrintPreviewDialogResult` (= 戻り値設定。`string` は空/null で `Cancel`) |
+| `MockFileService` | `AddFile(path, contents)` (= 事前投入) / `Exists` / `ReadAllText` / `WriteAllText` / `Clear()` |
+| `MockWindowNavigator` | `ShowModalCalls` / `LastPresenter` / `LastParameters` / `ShowModalBoolResult` (= 戻り値設定) / `ShowModalInteractionResult` |
 
 詳しいテストパターンは [HowTo: Presenter をテストする](HowTo-Test-A-Presenter) を参照してください。
 

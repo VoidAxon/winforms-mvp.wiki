@@ -126,7 +126,7 @@ using WinformsMVP.Common.Validation.Core;
 
 public class UserEditorPresenter : WindowPresenterBase<IUserEditorView>
 {
-    private readonly IModelValidator _validator = ModelValidator.For<UserModel>();
+    private readonly IModelValidator<UserModel> _validator = ModelValidator.For<UserModel>();
 
     private void OnSave()
     {
@@ -154,15 +154,15 @@ public class UserEditorPresenter : WindowPresenterBase<IUserEditorView>
 
 ### ValidateAll vs ValidateSequential
 
-`IModelValidator` には 3 つのメソッドがあり、用途で使い分けます。
+`IModelValidator<T>` には 3 つのメソッドがあり、用途で使い分けます。
 
 | メソッド | 戻り値 | 使いどころ |
 |---|---|---|
-| `ValidateAll(model)` | `ReadOnlyCollection<ValidationResult>` (全エラー) | 保存ボタン押下時の最終チェック (全エラーを一覧表示) |
-| `ValidateSequential(model)` | `ValidationResult` (最初の 1 件のみ) | リアルタイム検証 (`[ValidationOrder]` 順、最初のエラーで停止 — 高速 + UX 良) |
+| `ValidateAll(model)` | `ReadOnlyCollection<ModelValidationResult>` (全エラー) | 保存ボタン押下時の最終チェック (全エラーを一覧表示) |
+| `ValidateSequential(model)` | `ModelValidationResult` (最初の 1 件のみ) | リアルタイム検証 (`[ValidationOrder]` 順、最初のエラーで停止 — 高速 + UX 良) |
 | `IsValid(model)` | `bool` | `CanExecute` 述語向け (内部で `ValidateSequential` 使用) |
 
-> 💡 **パフォーマンス**: `ModelValidator.For<T>()` は **型ごとに singleton** です。リフレクションキャッシュにより、初回 ~1-2ms / 2 回目以降 ~0.1-0.5ms で動作します。Presenter のフィールド (`private readonly IModelValidator _validator = ModelValidator.For<UserModel>();`) として保持して問題ありません。
+> 💡 **パフォーマンス**: `ModelValidator.For<T>()` は **型ごとに singleton** です。リフレクションキャッシュにより、初回 ~1-2ms / 2 回目以降 ~0.1-0.5ms で動作します。Presenter のフィールド (`private readonly IModelValidator<UserModel> _validator = ModelValidator.For<UserModel>();`) として保持して問題ありません。
 
 ### IValidatableObject によるクラスレベル検証
 
@@ -186,6 +186,15 @@ public class RegistrationModel : IValidatableObject
     }
 }
 ```
+
+> ⚠️ **検証の「失敗 1 件」を表す型が 2 つあります。場面で使い分けてください。**
+>
+> | 場面 | 使う型 | 特徴 |
+> |---|---|---|
+> | `IValidatableObject.Validate` の戻り値 (上の例) | **`System.ComponentModel.DataAnnotations.ValidationResult`** (BCL) | `IsValid` プロパティは **ない**。成功は `ValidationResult.Success` (= `null`) を返す/何も `yield` しない |
+> | `IModelValidator<T>.ValidateAll` / `ValidateSequential` の戻り値 (前節) | **`WinformsMVP.Common.Validation.Core.ModelValidationResult`** (フレームワーク) | `IsValid` プロパティが **ある** |
+>
+> フレームワーク型は `ModelValidationResult` に改名され、BCL の `ValidationResult` と **名前衝突しなくなりました**。それでも役割が違うので取り違えに注意:`IValidatableObject.Validate` を実装するファイルでは **`using System.ComponentModel.DataAnnotations;`** を入れ、戻り値は BCL の `ValidationResult` を `yield` してください (フレームワークの `ModelValidationResult` を返すと契約を満たさずコンパイルエラー)。
 
 `Validator.TryValidateObject` が `IValidatableObject.Validate` を自動的に呼ぶため、`_validator.ValidateAll(model)` だけで属性ベース検証 + クロスフィールド検証の両方が走ります。
 
@@ -236,15 +245,9 @@ public class UserModel
 
 ---
 
-## ChangeTracker と組み合わせる
+## ChangeTracker と検証を組み合わせる
 
-[ChangeTracker](Reference-ChangeTracker) で編集中の Model を追跡している場合、検証と組み合わせた拡張メソッドが使えます (`WinformsMVP.Common.Validation.Extensions` 名前空間)。
-
-| メソッド | 動作 |
-|---|---|
-| `tracker.AcceptChangesIfValid(validator, out errors)` | 検証通過時のみ `AcceptChanges()` を実行。失敗時はエラーを返し、tracker は dirty のまま |
-| `tracker.IsCurrentValueValid(validator)` | 検証だけ実行 (状態は変えない)。`CanExecute` 述語向け |
-| `tracker.RejectChangesIfInvalid(validator)` | 検証失敗時に自動で `RejectChanges()`。リアルタイム入力時の自動巻き戻し用 |
+[ChangeTracker](Reference-ChangeTracker) (変更追跡) と `IModelValidator<T>` (検証) は **独立した別々の関心事**です。フレームワークは両者を融合するヘルパーを **あえて提供しません**。`ChangeTracker` は検証を一切知らないまま保ち、合成は **Presenter がユースケースとして明示的に編成**します ([単一責任](Concept-MVP-Pattern))。「検証 → 通れば確定 → 保存」という流れが Presenter のハンドラにそのまま見えるのが正しい形です。
 
 ### 典型パターン: 保存時の検証 + CanExecute 連動
 
@@ -252,7 +255,7 @@ public class UserModel
 public class EditUserPresenter : WindowPresenterBase<IEditUserView>
 {
     private ChangeTracker<UserModel> _tracker;
-    private readonly IModelValidator _validator = ModelValidator.For<UserModel>();
+    private readonly IModelValidator<UserModel> _validator = ModelValidator.For<UserModel>();
 
     protected override void OnInitialize()
     {
@@ -265,42 +268,50 @@ public class EditUserPresenter : WindowPresenterBase<IEditUserView>
         Dispatcher.Register(
             CommonActions.Save,
             OnSave,
-            // 「変更がある」かつ「妥当」のときだけ Save 可能
-            canExecute: () => _tracker.IsChanged
-                           && _tracker.IsCurrentValueValid(_validator));
+            // 2 つのプリミティブを述語で組み合わせるだけ:「変更がある」かつ「妥当」のとき Save 可能。
+            // CurrentValue をその場編集するため IsChangedWith で実時比較する
+            // (理由は [ChangeTracker](Reference-ChangeTracker) の「パフォーマンス最適化」の注記を参照)。
+            canExecute: () => _tracker.IsChangedWith(_tracker.CurrentValue)
+                           && _validator.IsValid(_tracker.CurrentValue));
     }
 
     private void OnSave()
     {
-        if (_tracker.AcceptChangesIfValid(_validator, out var errors))
-        {
-            SaveUser(_tracker.CurrentValue);
-            Messages.ShowInfo("Saved.");
-        }
-        else
+        var model = _tracker.CurrentValue;
+
+        // 1. 検証
+        var errors = _validator.ValidateAll(model);
+        if (errors.Any())
         {
             View.ShowValidationErrors(errors.Select(e => e.ErrorMessage).ToList());
+            return;   // tracker は dirty のまま
         }
+
+        // 2. 通ったら確定して保存
+        _tracker.AcceptChanges();
+        SaveUser(model);
+        Messages.ShowInfo("Saved.");
     }
 }
 ```
 
-### RejectChangesIfInvalid で自動巻き戻し
+### 入力が無効になったら巻き戻す
 
-入力中に妥当でなくなったら自動で元の値に戻す、という UX が必要なときに使います。
+「入力中に妥当でなくなったら元の値に戻す」UX も、同じく Presenter が明示的に編成します。`RejectChanges()` は新しい現在値を作り直すので、戻したあとは View を再バインドします。
 
 ```csharp
 private void OnInputChanged(object sender, EventArgs e)
 {
-    if (_tracker.RejectChangesIfInvalid(_validator))
+    if (!_validator.IsValid(_tracker.CurrentValue))
     {
+        _tracker.RejectChanges();
+        View.Bind(_tracker.CurrentValue);   // 巻き戻した値を再バインド
         Messages.ShowWarning("Invalid input — reverted to last valid value.");
-        View.Refresh();
     }
 }
 ```
 
-> ⚠️ `AcceptChangesIfValid` / `IsCurrentValueValid` / `RejectChangesIfInvalid` は **`where T : class, ICloneable` 制約** があります。`ICloneable` を実装していない Model の場合は、これらの拡張メソッドは使えません。代わりに `_validator.ValidateAll(_tracker.CurrentValue)` を直接呼んでください。
+検証と変更追跡をそれぞれ単体でテストでき、依存も増えません。
 
 ---
 
@@ -575,8 +586,8 @@ public class UserEditorPresenter : WindowPresenterBase<IUserEditorView>
 ```csharp
 public class UserEditorPresenter : WindowPresenterBase<IUserEditorView>
 {
-    private readonly IModelValidator _validator = ModelValidator.For<UserModel>();
-    private ValidationResult _lastError = ValidationResult.Success;
+    private readonly IModelValidator<UserModel> _validator = ModelValidator.For<UserModel>();
+    private ModelValidationResult _lastError = ModelValidationResult.Success;
 
     protected override void OnViewAttached()
     {
@@ -654,10 +665,10 @@ protected override void RegisterViewActions()
 
 ### ModelValidator
 
-`IModelValidator.IsValid()` は内部で `ValidateSequential` を使うため、最初のエラーで停止します。`CanExecute` 述語に直接呼んで問題ありません。
+`IModelValidator<T>.IsValid()` は内部で `ValidateSequential` を使うため、最初のエラーで停止します。`CanExecute` 述語に直接呼んで問題ありません。
 
 ```csharp
-private readonly IModelValidator _validator = ModelValidator.For<UserModel>();
+private readonly IModelValidator<UserModel> _validator = ModelValidator.For<UserModel>();
 
 protected override void RegisterViewActions()
 {

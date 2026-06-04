@@ -261,11 +261,14 @@ public class UserListPresenter : WindowPresenterBase<IUserListView>
 
     protected override void OnViewAttached()
     {
-        _subscription = _eventAggregator.Subscribe<UserLoggedOutNotification>(_ =>
-        {
-            View.ClearList();
-            View.ShowLoginPrompt();
-        });
+        // ハンドラはインスタンスメソッドで渡す（this をキャプチャするラムダは弱参照下で静かに失効する）
+        _subscription = _eventAggregator.Subscribe<UserLoggedOutNotification>(OnUserLoggedOut);
+    }
+
+    private void OnUserLoggedOut(UserLoggedOutNotification _)
+    {
+        View.ClearList();
+        View.ShowLoginPrompt();
     }
 
     protected override void Cleanup()
@@ -309,7 +312,7 @@ Modal で済むなら `ShowAsModal<TResult>()` の戻り値 (`InteractionResult<
 
 ```csharp
 var result = Navigator.For(presenter).ShowAsModal<UserResult>();
-if (result.IsSuccess)
+if (result.IsOk)
     ReloadUser(result.Value.Id);
 ```
 
@@ -320,7 +323,7 @@ Navigator.ShowWindow<DocumentPresenter, EditResult>(
     presenter,
     onClosed: result =>
     {
-        if (result.IsSuccess)
+        if (result.IsOk)
             ReloadList();
     });
 ```

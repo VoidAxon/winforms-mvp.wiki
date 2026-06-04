@@ -40,17 +40,18 @@ Presenter は WinForms に依存しないため、**UI スレッド不要・実�
 ## モックの全体像
 
 ```
-MockPlatformServices            (すべてのサービスを束ねるコンテナ)
+MockPlatformServices            (プラットフォームサービスを束ねるコンテナ)
    ├── MockMessageService       (Info/Warning/Error/Confirm の呼び出し記録)
    ├── MockDialogProvider       (Open/Save/Folder ダイアログの戻り値制御)
    ├── MockFileService          (in-memory ファイルシステム)
-   ├── MockLoggerFactory        (ロギング記録、または NullLoggerFactory)
+   ├── LoggerFactory            (既定は NullLoggerFactory・出力なし)
    └── MockWindowNavigator      (子ウィンドウ表示の検証)
 
 Mock<IXxxView>                  (View インターフェイス用のモック)
+業務依存 (IXxxRepository 等)     (Presenter のコンストラクタに注入。プラットフォームサービスとは別経路)
 ```
 
-すべてのモックは `WinformsMVP.Samples.Tests/Mocks/` 配下にあります。
+プラットフォームサービスのモックは `WinformsMVP.Samples.Tests/Mocks/` 配下にあります。**業務依存 (Repository など) は `MockPlatformServices` には含まれません** — それらは Presenter のコンストラクタに直接注入します (下記参照)。
 
 ---
 
@@ -60,15 +61,19 @@ Mock<IXxxView>                  (View インターフェイス用のモック)
 public class UserEditorPresenterTests
 {
     private readonly MockPlatformServices _platform;
+    private readonly MockUserRepository   _repository;   // 業務依存はコンストラクタ注入
     private readonly MockUserEditorView   _view;
     private readonly UserEditorPresenter  _presenter;
 
     public UserEditorPresenterTests()
     {
         // Arrange (共通) — 各テストで独立にインスタンス生成
-        _platform = new MockPlatformServices();
-        _view     = new MockUserEditorView();
-        _presenter = new UserEditorPresenter()
+        _platform   = new MockPlatformServices();
+        _repository  = new MockUserRepository();
+        _view       = new MockUserEditorView();
+
+        // プラットフォームサービスはプロパティ経由、業務依存 (Repository) はコンストラクタ経由
+        _presenter = new UserEditorPresenter(_repository)
             .WithPlatformServices(_platform);
 
         _presenter.AttachView(_view);
@@ -89,14 +94,16 @@ public class UserEditorPresenterTests
         // Act
         _presenter.Dispatcher.Dispatch(CommonActions.Save);
 
-        // Assert
+        // Assert — 種別ブール + 本文は HasCall / GetLastCall().Message で検証
         Assert.True(_platform.MessageService.InfoMessageShown);
-        Assert.Contains("saved", _platform.MessageService.LastInfoMessage);
+        Assert.True(_platform.MessageService.HasCall(MessageType.Info, "saved"));
     }
 }
 ```
 
 **AAA パターン** (Arrange / Act / Assert) で書くと、テストの意図が明確になります。
+
+> **業務依存はコンストラクタ、プラットフォームサービスはプロパティ。** `MockPlatformServices` が束ねるのは Message/Dialog/File/Navigator (+ Logger) の **プラットフォームサービス** だけです。`IUserRepository` のような業務依存は Presenter のコンストラクタに注入します (`new UserEditorPresenter(_repository)`)。実例は [`MainEmailPresenterTests.cs`](https://github.com/VoidAxon/winforms-mvp/blob/master/tests/WinformsMVP.Samples.Tests/Presenters/MainEmailPresenterTests.cs) の `new MainEmailPresenter(_mockRepository).WithPlatformServices(_mockServices)` を参照。
 
 ---
 
@@ -109,12 +116,12 @@ public class UserEditorPresenterTests
 public void OnSave_WhenSaveFails_ShowsError()
 {
     _view.UserName = "John";
-    _platform.UserRepository.SaveShouldThrow = true;   // 失敗をシミュレート
+    _repository.SaveShouldThrow = true;   // 失敗をシミュレート (コンストラクタ注入した mock repo)
 
     _presenter.Dispatcher.Dispatch(CommonActions.Save);
 
     Assert.True(_platform.MessageService.ErrorMessageShown);
-    Assert.Contains("Failed to save", _platform.MessageService.LastErrorMessage);
+    Assert.True(_platform.MessageService.HasCall(MessageType.Error, "Failed to save"));
 }
 
 [Fact]
@@ -134,9 +141,8 @@ public void OnDelete_WithoutSelection_ShowsWarning()
 [Fact]
 public void OnImport_WhenUserSelectsFile_ImportsContent()
 {
-    // 戻り値をセット
-    _platform.DialogProvider.OpenFileDialogResult =
-        InteractionResult<string>.Ok("C:\\users.csv");
+    // 戻り値をセット — OpenFileDialogResult は string。値を入れると Ok(その値)、空/null なら Cancel が返る
+    _platform.DialogProvider.OpenFileDialogResult = "C:\\users.csv";
     _platform.FileService.AddFile("C:\\users.csv", "id,name\n1,John");
 
     _presenter.Dispatcher.Dispatch(ImportActions.Import);
@@ -148,13 +154,11 @@ public void OnImport_WhenUserSelectsFile_ImportsContent()
 [Fact]
 public void OnImport_WhenUserCancels_DoesNothing()
 {
-    _platform.DialogProvider.OpenFileDialogResult =
-        InteractionResult<string>.Cancel();
+    _platform.DialogProvider.OpenFileDialogResult = null;   // null/空 → Cancel をシミュレート
 
     _presenter.Dispatcher.Dispatch(ImportActions.Import);
 
-    Assert.Equal(0, _view.Users.Count);
-    Assert.False(_platform.FileService.ReadCount > 0);
+    Assert.Equal(0, _view.Users.Count);   // キャンセル時は取り込みが起きない
 }
 ```
 
@@ -197,7 +201,7 @@ public void OnDelete_UserConfirms_RemovesItem()
     _presenter.Dispatcher.Dispatch(CommonActions.Delete);
 
     Assert.True(_platform.MessageService.ConfirmDialogShown);
-    Assert.True(_platform.UserRepository.WasDeleted(42));
+    Assert.True(_repository.WasDeleted(42));
 }
 
 [Fact]
@@ -209,7 +213,7 @@ public void OnDelete_UserDeclines_DoesNotRemove()
     _presenter.Dispatcher.Dispatch(CommonActions.Delete);
 
     Assert.True(_platform.MessageService.ConfirmDialogShown);
-    Assert.False(_platform.UserRepository.WasDeleted(42));
+    Assert.False(_repository.WasDeleted(42));
 }
 ```
 
@@ -217,17 +221,18 @@ public void OnDelete_UserDeclines_DoesNotRemove()
 
 `MockWindowNavigator` で子 Presenter の起動と戻り値をセットします。
 
+モーダルの戻りは `ShowModalBoolResult` で切り替えます (`true`→`Ok` / `false`→`Cancel`)。表示された Presenter は `ShowModalCalls` で検証します。
+
 ```csharp
 [Fact]
 public void OnEditUser_OpensEditorAndReloadsOnSuccess()
 {
     _view.SelectedUserId = 1;
-    _platform.WindowNavigator.SetupModalResult<EditUserPresenter, EditUserParameters, UserResult>(
-        result: InteractionResult<UserResult>.Ok(new UserResult { Id = 1, Name = "Updated" }));
+    _platform.WindowNavigator.ShowModalBoolResult = true;   // Ok を返す
 
     _presenter.Dispatcher.Dispatch(MainActions.EditUser);
 
-    Assert.True(_platform.WindowNavigator.ShownPresenters
+    Assert.True(_platform.WindowNavigator.ShowModalCalls
         .Any(p => p is EditUserPresenter));
     Assert.True(_view.ReloadCalled);
 }
@@ -236,8 +241,7 @@ public void OnEditUser_OpensEditorAndReloadsOnSuccess()
 public void OnEditUser_WhenCancelled_DoesNotReload()
 {
     _view.SelectedUserId = 1;
-    _platform.WindowNavigator.SetupModalResult<EditUserPresenter, EditUserParameters, UserResult>(
-        result: InteractionResult<UserResult>.Cancel());
+    _platform.WindowNavigator.ShowModalBoolResult = false;   // Cancel を返す
 
     _presenter.Dispatcher.Dispatch(MainActions.EditUser);
 
@@ -245,16 +249,34 @@ public void OnEditUser_WhenCancelled_DoesNotReload()
 }
 ```
 
+> 結果あり版モーダルの `Value` は常に `default(TResult)` です。特定の戻り値に依存するアサーションが必要なら `MockWindowNavigator` を拡張してください。
+
 ### ロギングを検証する
 
-メッセージを検証したい場合は `MockLogger` を使います。デフォルトの `MockPlatformServices` は `NullLoggerFactory` を使うのでログ出力なし (テストを汚さない)。
+既定の `MockPlatformServices` は `NullLoggerFactory` を使うのでログ出力はありません (テストを汚さない)。ログ内容を検証したい場合は、エントリを記録する小さな `ILogger` を**自分で用意し**、`DefaultPlatformServices` 経由で差し込みます (テストプロジェクトに専用モックは同梱されていません)。
 
 ```csharp
+// 記録用ロガー (テストファイル内などに用意する小さなヘルパー)
+private class RecordingLogger : ILogger
+{
+    public List<(LogLevel Level, string Message, Exception Ex)> Entries { get; } = new();
+    public bool IsEnabled(LogLevel level) => true;
+    public void Log(LogLevel level, Exception exception, string message, params object[] args)
+        => Entries.Add((level, MessageFormatter.Format(message, args), exception));
+}
+
+private class RecordingLoggerFactory : ILoggerFactory
+{
+    public RecordingLogger Logger { get; } = new RecordingLogger();
+    public ILogger CreateLogger(string categoryName) => Logger;
+    public ILogger CreateLogger(Type type) => Logger;
+}
+
 [Fact]
 public void OnSave_LogsSuccess()
 {
-    var loggerFactory = new MockLoggerFactory();
-    var platform = new DefaultPlatformServices(null, loggerFactory);
+    var loggerFactory = new RecordingLoggerFactory();
+    var platform = new DefaultPlatformServices(null, loggerFactory);   // (register, loggerFactory)
 
     var presenter = new MyPresenter().WithPlatformServices(platform);
     presenter.AttachView(_view);
@@ -267,7 +289,7 @@ public void OnSave_LogsSuccess()
 }
 ```
 
-詳細は [Reference-Logging#テストでの利用](Reference-Logging#テストでの利用) を参照。
+同じ記録用ロガーのコピー&ペースト版と詳細は [Reference-Logging#テストでの利用](Reference-Logging#テストでの利用) を参照。
 
 ---
 
@@ -282,8 +304,8 @@ presenter.OnSave();
 // ✅ Right — Dispatcher 経由で呼ぶ (CanExecute も評価される)
 presenter.Dispatcher.Dispatch(CommonActions.Save);
 
-// ✅ Right — View イベントをシミュレート
-view.RaiseClosing(CloseReason.Normal);
+// ✅ Right — View イベントをシミュレート (Mocks/ のビューは WindowClosingEventArgs を受け取る)
+view.RaiseClosing(new WindowClosingEventArgs(CloseReason.Normal));
 
 // ✅ Right — Presenter のイベントを購読
 presenter.CloseRequested += (s, e) => captured = e;
