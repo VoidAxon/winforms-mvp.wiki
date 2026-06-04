@@ -47,20 +47,21 @@ Presenter は `MessageBox.Show()` や `new OpenFileDialog()` を直接呼びま�
 public interface IMessageService
 {
     // 情報・警告・エラー
-    void ShowInfo(string text, string caption = null);
-    void ShowWarning(string text, string caption = null);
-    void ShowError(string text, string caption = null);
+    void ShowInfo(string text, string caption = "");
+    void ShowWarning(string text, string caption = "");
+    void ShowError(string text, string caption = "");
 
     // 確認 (戻り値は bool または列挙)
-    bool ConfirmYesNo(string text, string caption = null);
-    ConfirmResult ConfirmYesNoCancel(string text, string caption = null);
+    bool ConfirmYesNo(string text, string caption = "");
+    ConfirmResult ConfirmYesNoCancel(string text, string caption = "");
 
     // 位置指定版 (View 層の文脈からだけ使用、Presenter からは原則使わない)
-    void ShowInfoAt(string text, string caption, Point screenPoint);
-    bool ConfirmYesNoAt(string text, string caption, Point screenPoint);
+    // 引数順は (text, location, caption) — caption は末尾の省略可能引数
+    void ShowInfoAt(string text, Point location, string caption = "");
+    bool ConfirmYesNoAt(string text, Point location, string caption = "");
 
-    // 非ブロッキング通知 (実装が対応する場合)
-    void ShowToast(string text, ToastType type = ToastType.Info, TimeSpan? duration = null);
+    // 非ブロッキング通知 (duration はミリ秒、type に既定値はない)
+    void ShowToast(string text, ToastType type, int duration = 3000);
 }
 ```
 
@@ -118,9 +119,9 @@ public interface IDialogProvider
 {
     InteractionResult<string> ShowOpenFileDialog(OpenFileDialogOptions options = null);
     InteractionResult<string> ShowSaveFileDialog(SaveFileDialogOptions options = null);
-    InteractionResult<string> ShowFolderBrowser(FolderBrowserOptions options = null);
-    InteractionResult<Color>  ShowColorDialog(Color? initialColor = null);
-    InteractionResult<Font>   ShowFontDialog(Font initialFont = null);
+    InteractionResult<string> ShowFolderBrowserDialog(FolderBrowserDialogOptions options = null);
+    InteractionResult<Color>  ShowColorDialog(ColorDialogOptions options = null);
+    InteractionResult<Font>   ShowFontDialog(FontDialogOptions options = null);
 }
 ```
 
@@ -181,15 +182,15 @@ public interface IFileService
     void WriteAllText(string path, string contents);
     byte[] ReadAllBytes(string path);
     void WriteAllBytes(string path, byte[] bytes);
-    bool FileExists(string path);
-    void DeleteFile(string path);
+    bool Exists(string path);
+    void Delete(string path);
 }
 ```
 
 ```csharp
 private void LoadFile(string path)
 {
-    if (!Files.FileExists(path))
+    if (!Files.Exists(path))
     {
         Messages.ShowWarning("File not found.", "Open File");
         return;
@@ -356,6 +357,8 @@ PlatformServices.Default = new DefaultPlatformServices(
 
 ## モックでのテスト
 
+> ⚠️ **`MockPlatformServices`・各 `Mock*` サービス・`WithPlatformServices(...)` 拡張は、いずれもテストプロジェクト用のヘルパーで `WinformsMVP` パッケージには同梱されていません** (`tests/WinformsMVP.Samples.Tests/Mocks/`、`tests/WinformsMVP.Samples.Tests/TestHelpers/PresenterPlatformExtensions.cs`)。自分のテストプロジェクトにコピーして使ってください。`WithPlatformServices` は `internal` な `PresenterBase.SetPlatformServices` を `dynamic` 経由で呼ぶ実装なので、`InternalsVisibleTo` を持たない別アセンブリからでも動きます (直接 `SetPlatformServices` を呼ぶとアクセスレベルでコンパイルできません)。
+
 `MockPlatformServices` でサービス全体を差し替えられます。
 
 ```csharp
@@ -367,7 +370,7 @@ public void OnSave_ShowsSuccessMessage()
 
     presenter.AttachView(mockView);
     presenter.Initialize();
-    presenter.Dispatcher.Dispatch(CommonActions.Save);
+    presenter.Dispatcher.Dispatch(StandardActions.Save);
 
     Assert.True(mockPlatform.MessageService.InfoMessageShown);
     Assert.True(mockPlatform.MessageService.HasCall(MessageType.Info, "Saved"));

@@ -81,7 +81,7 @@ A. View の `ActionBinder` プロパティに `_binder.Add(action, button)` で�
 A.
 
 ```csharp
-Dispatcher.Register(CommonActions.Save, OnSave,
+Dispatcher.Register(StandardActions.Save, OnSave,
     canExecute: () => View.HasUnsavedChanges);
 ```
 
@@ -92,7 +92,7 @@ Dispatcher.Register(CommonActions.Save, OnSave,
 A. `Add` を複数回呼ぶか、`AddRange` を使います。
 
 ```csharp
-_binder.Add(CommonActions.Save, _saveButton, _saveMenuItem);
+_binder.Add(StandardActions.Save, _saveButton, _saveMenuItem);
 ```
 
 ### Q. アクションにパラメータを渡せますか?
@@ -170,7 +170,7 @@ A. はい。`MockMessageService.ConfirmYesNoResult = true/false` で戻り値を
 
 ```csharp
 _platform.MessageService.ConfirmYesNoResult = false;   // No を選択
-_presenter.Dispatcher.Dispatch(CommonActions.Delete);
+_presenter.Dispatcher.Dispatch(StandardActions.Delete);
 Assert.False(_view.WasDeleted);
 ```
 
@@ -197,7 +197,7 @@ A. 現時点では .NET Framework 専用です。.NET (Core 系) 対応は将来
 
 ### Q. Visual Studio のフォームデザイナは使えますか?
 
-A. はい。`Form` / `UserControl` を継承しているので、通常通りデザイナで編集できます。`InitializeActionBindings()` メソッドは `InitializeComponent()` の後に呼んでください。
+A. はい。`Form` / `UserControl` を継承しているので、通常通りデザイナで編集できます。ViewAction のバインドを組み立てるメソッド (サンプルでは各 Form が自前で定義する private メソッドを慣習的に `InitializeActionBindings()` と命名 — フレームワークの API ではなく命名規約です) は、コントロール生成後に走らせる必要があるので `InitializeComponent()` の後に呼んでください。
 
 ### Q. WPF アプリの一部に組み込めますか?
 
