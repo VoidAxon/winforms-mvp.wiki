@@ -10,13 +10,16 @@ MVP の思想自体は [MVP パターンとは](Concept-MVP-Pattern) を、結�
 ```
 PresenterBase<TView>                              [共通基底・直接継承しない]
 │
-├─ WindowPresenterBase<TView>                     [Form、パラメータなし]
-├─ WindowPresenterBase<TView, TParam>             [Form、パラメータあり]
+├─ WindowPresenterBaseCore<TView>                 [クローズ機構の共有基底・直接継承しない]
+│   ├─ WindowPresenterBase<TView>                 [Form、パラメータなし]
+│   └─ WindowPresenterBase<TView, TParam>         [Form、パラメータあり]
 ├─ ControlPresenterBase<TView>                    [UserControl、パラメータなし]
 └─ ControlPresenterBase<TView, TParam>            [UserControl、パラメータあり]
 ```
 
-業務結果を返す Presenter は、上記いずれかに加えて `IRequestClose<TResult>` インターフェイスを実装します (詳細は [ウィンドウクローズモデル](Concept-Window-Closing-Model))。
+`WindowPresenterBaseCore<TView>` には Pull ゲート (`CanClose` オーバーライド)、Push helper (`RequestClose`)、および `Connect` で使われるクローズシンクバインディングが集約されています。直接継承せず、`WindowPresenterBase<TView>` または `WindowPresenterBase<TView, TParam>` を使ってください。
+
+業務結果を返す Presenter は、`RequestClose(result, status)` 基底メソッドを呼ぶだけです — インターフェイスの実装も拡張メソッドも不要。`TResult` は引数から推論されます (詳細は [ウィンドウクローズモデル](Concept-Window-Closing-Model))。
 
 ---
 
@@ -255,20 +258,20 @@ var presenter = new SearchPanelPresenter(_searchPanel, parameters);
 | メソッドの種類 | 可視性 |
 |--------------|------|
 | コンストラクタ / `Initialize` / `Dispose` | `public` (既定の公開面) |
-| インターフェイス契約 (例: `IRequestClose<T>.CloseRequested`) | `public` (契約が要求) |
 | 親→子の狭いコマンド | 既定 `internal` (同一アセンブリ)。縫い目が要るときだけ公開コマンドインターフェイス — 接口は強制しない |
 | ライフサイクルフック (`OnInitialize`、`OnViewAttached`、`RegisterViewActions`、`Cleanup`) | `protected override` |
+| クローズゲート (`CanClose(CloseReason)` / `CanClose(CloseReason, Action<bool>)`) | `protected override` |
 | ViewAction ハンドラ (`OnSave`、`OnCancel`、...) | `private` (硬い約束) |
-| View イベントハンドラ (`OnViewClosing`、...) | `private` |
-| ヘルパー (`RaiseClose`、検証、フォーマッタ等) | `private` |
+| View イベントハンドラ (`OnSelectionChanged`、...) | `private` |
+| ヘルパー (検証、フォーマッタ等) | `private` |
 
 ### 出站イベント: 公開してよいもの / 禁じるもの
 
-圧縮するのは**入站の命令面**であって、出站の通知ではありません。**上向きの出力ポート / 単発の結果通知イベント** (`IRequestClose<TResult>.CloseRequested` など) は**公開して構いません** — Presenter を命令的に突けるようにはしないからです。**公開してはいけない**のは、内部状態を載せたイベント (`IsDirtyChanged`) や View イベントを再発行するイベント (`SelectionChanged`) — それらは本来 Model / Service / Store が持つべき観測点を Presenter に漏らします。下の NG / OK 例がちょうどこの境界を描きます。
+圧縮するのは**入站の命令面**であって、出站の通知ではありません。**公開してはいけない**のは、内部状態を載せたイベント (`IsDirtyChanged`) や View イベントを再発行するイベント (`SelectionChanged`) — それらは本来 Model / Service / Store が持つべき観測点を Presenter に漏らします。下の NG / OK 例がちょうどこの境界を描きます。
 
 通知の性質ごとに手段を選びます:
 
-- **ウィンドウの結果通知 (上向き・単発)** → `IRequestClose<T>.CloseRequested` を実装 (✅ 出力ポート)
+- **ウィンドウの結果通知 (上向き・単発)** → 基底 `RequestClose(result, status)` を呼ぶ (✅ 出力ポート。インターフェイス実装不要。フレームワークが `InteractionResult<TResult>` に変換して呼び出し元に返す)
 - **親子の連携 (親 → 子)** → **まず共有 Model / イベントを検討する**。直接命令は**窄い例外**で、本物の一回的コマンド (`Reset()` 等、他に関係者がなく子の状態問い合わせも不要) のときだけ使います。その場合も **handler は `private` のまま (硬線)**、露出形式は既定 `internal`、差し替え / テストの縫い目が要るときだけコマンドインターフェイス (**接口は強制しない**)。[Rule 10](Design-Rules#rule-10-view-にアクセスするのは-presenter-だけ) ・ [HowTo: Presenter 間の通信方法](HowTo-Communicate-Between-Presenters) 参照
 - **共有・観測されるステート (注文・認証等)** → ステートは Service / Store に持たせ、その変更通知イベントを発火
 - **モジュール横断の通知** → `IEventAggregator` で publish (弱参照、UI スレッド整列)
@@ -289,16 +292,17 @@ public class BadPresenter : WindowPresenterBase<IMyView>
 ### OK パターン
 
 ```csharp
-// ✅ 公開面はコンストラクタ + 出力ポートの契約イベント (CloseRequested) だけ
-public class GoodPresenter : WindowPresenterBase<IMyView>, IRequestClose<MyResult>
+// ✅ 公開面はコンストラクタだけ。結果はフレームワークが InteractionResult<T> に変換して返す。
+public class GoodPresenter : WindowPresenterBase<IMyView>
 {
-    public event EventHandler<CloseRequestedEventArgs<MyResult>> CloseRequested;
-
     public GoodPresenter(IMyRepository repo) { ... }
 
     protected override void RegisterViewActions() { ... }
-    private void OnSave() { ... }
-    private void RaiseClose(MyResult r, InteractionStatus s) => ...;
+    private void OnSave()
+    {
+        var result = BuildResult();
+        RequestClose(result, InteractionStatus.Ok);   // Push close — TResult inferred from result
+    }
 }
 ```
 
@@ -313,13 +317,22 @@ Presenter を **本物のエントリーポイントから** 駆動してくだ�
 ```csharp
 // ❌ Wrong:   presenter.OnSave();
 // ✅ Right:   presenter.Dispatcher.Dispatch(StandardActions.Save);
-// ✅ Right:   view.RaiseClosing(CloseReason.Normal);
-// ✅ Right:   presenter.CloseRequested += (s, e) => captured = e;
+
+// Pull ゲート (CanClose) のテスト — ICloseParticipant は internal、InternalsVisibleTo で到達
+bool? allow = null;
+((ICloseParticipant)presenter).CanCloseGate(CloseReason.Normal, ok => allow = ok);
+Assert.False(allow);
+
+// Push (RequestClose) のテスト — recording sink を注入
+var sink = new RecordingSink();   // ICloseSink を実装する小さなテスト用クラス
+((ICloseParticipant)presenter).BindCloseSink(sink);
+presenter.Dispatcher.Dispatch(StandardActions.Save);
+Assert.Equal(InteractionStatus.Ok, sink.Closed[0].status);
 ```
 
 `OnSave` を `private` から `internal` / `public` に格上げしてテストすると、production が通らない経路がテストで通ってしまい、CanExecute 判定をスキップする等の不具合を見逃します。
 
-詳しいテストパターンは [HowTo: Presenter をテストする](HowTo-Test-A-Presenter) を参照してください。
+詳しいテストパターンは [HowTo: Presenter をテストする](HowTo-Test-A-Presenter) と [HowTo: ウィンドウクローズを扱う § テストパターン](HowTo-Handle-Window-Closing#test-patterns) を参照してください。
 
 ---
 
@@ -346,7 +359,7 @@ DI コンテナと統合する場合の構成方法は [Dependency Injection](Re
 ## 関連ページ
 
 - [MVP パターンとは](Concept-MVP-Pattern) — Presenter の責務範囲
-- [ウィンドウクローズモデル](Concept-Window-Closing-Model) — `IRequestClose<TResult>` の詳細
+- [ウィンドウクローズモデル](Concept-Window-Closing-Model) — `RequestClose` / `CanClose` の詳細
 - [ViewAction システム](Reference-ViewAction-System) — `Dispatcher.Register` の全形式
 - [WindowNavigator](Reference-WindowNavigator) — Form 系 Presenter の表示方法
 - [Platform Services](Reference-Platform-Services) — 内部ヘルパーで使えるサービス群

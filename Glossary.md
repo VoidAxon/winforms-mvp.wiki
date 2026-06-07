@@ -39,9 +39,11 @@
 
 詳細: [ウィンドウクローズモデル § CloseReason 列挙](Concept-Window-Closing-Model#closereason-列挙)
 
-### CloseRequested
+### CanClose
 
-`IRequestClose<TResult>` インターフェイスのイベント。Presenter が能動的にウィンドウを閉じたいときに発火する。
+`WindowPresenterBase` の `protected virtual bool CanClose(CloseReason reason)` override。Pull 方向のクローズゲート。`false` を返すとクローズをブロックする。非同期バリアント: `protected virtual void CanClose(CloseReason reason, Action<bool> proceed)`。
+
+詳細: [Window Closing Model](Concept-Window-Closing-Model)
 
 ### ControlPresenterBase
 
@@ -119,11 +121,14 @@ DI 管理の依存を持つ子 Presenter を生成するためのファクトリ
 
 詳細: [Dependency Injection § IPresenterFactory](Reference-DependencyInjection#ipresenterfactory-子-presenter-の生成)
 
-### IRequestClose
+### RequestClose
 
-`IRequestClose<TResult>`。業務結果を呼び出し元に返したい Presenter が実装するインターフェイス。`CloseRequested` イベントを 1 つ持つだけの最小契約。
+`WindowPresenterBaseCore<TView>` が提供する Push 方向のクローズメソッド。インターフェイスの実装不要。2 つのオーバーロードがある:
 
-詳細: [ウィンドウクローズモデル § IRequestClose](Concept-Window-Closing-Model#irequestclosetresult-の実装)
+- `protected void RequestClose(InteractionStatus status = InteractionStatus.Ok)` — 業務結果なしで閉じる
+- `protected void RequestClose<TResult>(TResult result, InteractionStatus status = InteractionStatus.Ok)` — 型付き業務結果を返して閉じる (`TResult` は引数から推論される)
+
+詳細: [Window Closing Model](Concept-Window-Closing-Model)
 
 ### InteractionResult
 
@@ -133,7 +138,7 @@ DI 管理の依存を持つ子 Presenter を生成するためのファクトリ
 
 ### InteractionStatus
 
-`InteractionStatus` enum。`Ok` / `Cancel` / `Error` の値を持つ。`IRequestClose<TResult>.CloseRequested` 等で使う。
+`InteractionStatus` enum。`Ok` / `Cancel` / `Error` の値を持つ。`RequestClose(result, status)` や `ICloseSink.Close(result, status)` の引数として使う。
 
 ### IViewBase / IActionableView / IWindowView
 
@@ -141,7 +146,7 @@ View インターフェイスの 3 層の継承構造。
 
 - **`IViewBase`** — すべての View 共通の **ルート** (空のマーカー)。義務を課さない。アクション生成コントロールを持たない View (静的なスプラッシュ等) はこれを直接実装してよい。
 - **`IActionableView : IViewBase`** — ViewAction システムに参加する View が実装する中間層。`ActionBinder` (`IViewActionBinder`) を 1 つ公開する。
-- **`IWindowView : IActionableView, IWin32Window`** — Form (ウィンドウ) 用。`Closing` / `OnClosing` などウィンドウのライフサイクルを追加する。
+- **`IWindowView : IActionableView, IWin32Window`** — Form (ウィンドウ) 用。`Handle`, `IsDisposed`, `Activate` などウィンドウのライフサイクル識別子を追加する。クローズメンバー (`Closing` / `OnClosing` 等) は含まない — クローズ制御は Presenter の `CanClose` override で行う。
 
 慣習として、Form 系の View は `IWindowView` を、UserControl 系の View は `IViewBase` (アクションを持つなら `IActionableView`) を起点に定義する。`IViewBase` は「UserControl 専用」ではなく、全 View の共通ルートである点に注意。
 
@@ -205,13 +210,13 @@ MVP の中央コンポーネント。ユースケースロジックを持ち、V
 
 ### Pull (方向)
 
-ウィンドウクローズモデルで、フレームワーク (`FormClosing`) が起点となる方向。`View.Closing` イベントで Presenter に伝わる。
+ウィンドウクローズモデルで、フレームワーク (`FormClosing`) が起点となる方向。Presenter の `CanClose(CloseReason reason)` override でゲートする。
 
-詳細: [ウィンドウクローズモデル](Concept-Window-Closing-Model)
+詳細: [Window Closing Model](Concept-Window-Closing-Model)
 
 ### Push (方向)
 
-ウィンドウクローズモデルで、Presenter (`OnSave` / `OnCancel` 等) が起点となる方向。`IRequestClose<TResult>.CloseRequested` イベントで通知される。
+ウィンドウクローズモデルで、Presenter (`OnSave` / `OnCancel` 等) が起点となる方向。基底 `RequestClose(result, status)` / `RequestClose(status)` メソッドで通知する。
 
 ### RejectChanges
 
@@ -261,9 +266,11 @@ Presenter 側でアクションをハンドラに振り分けるコンポーネ�
 
 ## W
 
-### WindowClosingEventArgs
+### WindowCloseController
 
-本フレームワーク独自の `EventArgs` 派生クラス。`Reason` (`CloseReason` 列挙) と `Cancel` プロパティだけを持つ。`System.Windows.Forms.FormClosingEventArgs` に **対応する独自型** で、WinForms 型への参照は保持しない。`WindowNavigator` が `FormClosing` を **変換** してこのインスタンスを生成する。
+Per-window internal component that owns the entire WinForms close bridge for one Form. Implements `ICloseSink` (Push), bridges `FormClosing` → `CanClose` (Pull), and converges results on `FormClosed`. The only framework component that references `Form` directly. One instance per window; created by `WindowNavigator` (Managed) or `presenter.Connect(...)` (Adopted).
+
+詳細: [Window Closing Model](Concept-Window-Closing-Model)
 
 ### WindowNavigator
 
