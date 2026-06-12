@@ -11,13 +11,14 @@ Presenter は `MessageBox.Show()` や `new OpenFileDialog()` を直接呼びま�
 
 - [全体構成](#全体構成)
 - [`IMessageService` — メッセージダイアログ](#imessageservice--メッセージダイアログ)
+- [アンカー付きフィードバック (View 層)](#アンカー付きフィードバック-view-層)
 - [`IDialogProvider` — システムダイアログ](#idialogprovider--システムダイアログ)
 - [`IFileService` — ファイル I/O](#ifileservice--ファイル-io)
 - [`ILogger` / `ILoggerFactory` — ロギング](#ilogger--iloggerfactory--ロギング)
 - [`IWindowNavigator` — ウィンドウナビゲーション](#iwindownavigator--ウィンドウナビゲーション)
 - [`InteractionResult<T>` — 失敗しうる操作のラッパー](#interactionresultt--失敗しうる操作のラッパー)
 - [Presenter からのアクセス方法](#presenter-からのアクセス方法)
-- [サービスの構成 (`PlatformServices.Default`)](#サービスの構成-platformservicesdefault)
+- [サービスの構成 (`ServiceLocator`)](#サービスの構成-servicelocator)
 - [モックでのテスト](#モックでのテスト)
 - [関連ページ](#関連ページ)
 
@@ -25,7 +26,7 @@ Presenter は `MessageBox.Show()` や `new OpenFileDialog()` を直接呼びま�
 
 ## 全体構成
 
-サービスはすべて `IPlatformServices` から取得できます。`PlatformServices.Default` (シングルトン) が実体を保持します。
+サービスはすべて `ServiceLocator.Current` (`IServiceProvider`) から解決されます。デフォルトでは `DefaultServiceProvider` がフレームワーク組み込みサービスをプリシードしており、アプリ起動時に `ServiceLocator.Configure(...)` か `ServiceLocator.Current` への代入で差し替えられます。
 
 | サービス | インターフェイス | 用途 |
 |---------|---------------|----|
@@ -115,6 +116,44 @@ private void OnDelete()
 | `ConfirmYesNoCancel` | `ConfirmResult` 列挙 (`Yes` / `No` / `Cancel`) | UI 型ではない |
 
 すべて **業務側の型** を返します。`DialogResult` 等の WinForms 型は使いません。
+
+---
+
+## アンカー付きフィードバック (View 層)
+
+特定の位置に出すトースト/メッセージボックスは **View 層の関心事**です(画面座標を知っているのは View)。
+Presenter 向けの汎用 API は意図的に提供していません — どの入力(マウス/キーボード/コード)から
+来たかを推測して位置を決める仕組みは完全にはなり得ず、`Messages` との使い分けも混乱を招くためです。
+
+使い方は 2 つだけ:
+
+1. **View コードから直接** — `AnchoredToast.Show(text, type, anchor)` /
+   `AnchoredMessageBox.ConfirmYesNo(text, anchor, caption)` などの静的ユーティリティを呼びます
+   (アンカー座標は View が自分で決める)。**Presenter からは呼ばないでください。**
+2. **Presenter が位置に意味のあるフィードバックを出したいとき** — View に小さな**意味メソッド**を
+   1 つ生やします。配置の決定は Form 実装側に置かれ、入力の種類によらず常に正しい位置になります:
+
+```csharp
+// View interface — semantic, zero coordinates
+bool ConfirmDelete();
+
+// Form — the placement decision lives where the controls are
+public bool ConfirmDelete()
+{
+    var anchor = _deleteButton.PointToScreen(new Point(0, _deleteButton.Height));
+    return AnchoredMessageBox.ConfirmYesNo("Delete this item?", anchor, "Confirm");
+}
+
+// Presenter — knows the outcome, never sees a coordinate
+if (View.ConfirmDelete()) { ... }
+```
+
+> **既定の選択は `Messages`**(コーナートースト/中央ダイアログ)です。トリガーがマウスでも
+> キーボードでもコードでも常に正しく、ほとんどのフィードバックはこれで足ります。アンカー付きは
+> 「この位置に出ることに意味がある」場合だけの選択肢です。実例は
+> `samples/WinformsMVP.Samples/AnchoredMessageDemo/` を参照してください。
+
+`AnchoredToast` はマルチモニター対応です(`Screen.FromPoint` でアンカーのあるスクリーンにクランプ)。
 
 ---
 
@@ -316,7 +355,7 @@ else
 
 ## Presenter からのアクセス方法
 
-すべての Presenter は基底クラスで以下のプロパティを継承しています。**コンストラクタ注入は不要** です。
+すべての Presenter は基底クラスで以下のプロパティを継承しています。**コンストラクタ注入は不要** です。これらは `ServiceLocator.Current` 経由で遅延解決されます。
 
 | プロパティ | 型 | 用途 |
 |----------|----|----|
@@ -325,41 +364,42 @@ else
 | `Files` | `IFileService` | ファイル I/O |
 | `Logger` | `ILogger` | ロギング |
 | `Navigator` | `IWindowNavigator` | ウィンドウ表示 |
-| `Platform` | `IPlatformServices` | 上記すべてを束ねるコンテナ。カスタムサービスを取得する場合に使用 |
 
 業務固有のサービス (`IUserRepository`、`IOrderService` 等) は通常通り **コンストラクタ注入** で受け取ります。DI パターンの選び分けは [Dependency Injection](Reference-DependencyInjection) を参照。
 
 ---
 
-## サービスの構成 (`PlatformServices.Default`)
+## サービスの構成 (`ServiceLocator`)
 
-`PlatformServices.Default` がアプリ全体で使われる実体です。`Program.cs` で 1 回だけ設定します。
+`ServiceLocator.Current` がアプリ全体で使われる `IServiceProvider` の実体です。`Program.cs` で 1 回だけ設定します。デフォルトは `DefaultServiceProvider` にフレームワーク組み込みサービスがプリシードされた状態です。
 
-### 最小構成
+### 最小構成 (デフォルトのまま使う)
 
 ```csharp
-PlatformServices.Default = new DefaultPlatformServices();
-// View マッピング・ロギング・DI なし。Messages / Dialogs / Files は標準実装が使われる。
+// 設定不要 — ServiceLocator.Current は初回アクセス時に自動的に DefaultServiceProvider を生成する。
+// Messages / Dialogs / Files は標準実装、View マッピングは空、ロギングは NullLoggerFactory。
 ```
 
-### View マッピング + ロギング付き
+### View マッピングを上書きする
 
 ```csharp
 var register = new ViewMappingRegister();
 register.RegisterFromAssembly(Assembly.GetExecutingAssembly());
 
-PlatformServices.Default = new DefaultPlatformServices(
-    viewMappingRegister: register,
-    loggerFactory: new DebugLoggerFactory());
+ServiceLocator.Configure(reg =>
+{
+    reg.RegisterInstance<IViewMappingRegister>(register);
+    reg.RegisterInstance<WinformsMVP.Logging.ILoggerFactory>(new DebugLoggerFactory());
+});
 ```
 
-### DI コンテナ統合
+### M.E.DI コンテナ統合
 
 ```csharp
-PlatformServices.Default = new DefaultPlatformServices(
-    viewMappingRegister: register,
-    loggerFactory: msFactory.AsFrameworkLoggerFactory(),
-    serviceProvider: provider);
+// AddWinformsMVP → BuildServiceProvider → UseWinformsMVP の順で設定する
+services.AddWinformsMVP(viewRegistry);
+var provider = services.BuildServiceProvider();
+provider.UseWinformsMVP();   // ServiceLocator.Current = provider
 ```
 
 詳細は [Dependency Injection](Reference-DependencyInjection) を参照。
@@ -368,23 +408,29 @@ PlatformServices.Default = new DefaultPlatformServices(
 
 ## モックでのテスト
 
-> ⚠️ **`MockPlatformServices`・各 `Mock*` サービス・`WithPlatformServices(...)` 拡張は、いずれもテストプロジェクト用のヘルパーで `WinformsMVP` パッケージには同梱されていません** (`tests/WinformsMVP.Samples.Tests/Mocks/`、`tests/WinformsMVP.Samples.Tests/TestHelpers/PresenterPlatformExtensions.cs`)。自分のテストプロジェクトにコピーして使ってください。`WithPlatformServices` は `internal` な `PresenterBase.SetPlatformServices` を `dynamic` 経由で呼ぶ実装なので、`InternalsVisibleTo` を持たない別アセンブリからでも動きます (直接 `SetPlatformServices` を呼ぶとアクセスレベルでコンパイルできません)。
+> ⚠️ **各 `Mock*` サービス (`MockMessageService`、`MockDialogProvider`、`MockFileService`、`MockWindowNavigator`)・`MockServices` は、いずれもテストプロジェクト用のヘルパーで `WinformsMVP` パッケージには同梱されていません** (`tests/WinformsMVP.Samples.Tests/Mocks/`)。自分のテストプロジェクトにコピーして使ってください。Presenter にサービスを差し込むには `PresenterBase.SetServiceProvider` (internal — `InternalsVisibleTo` 経由) を使います。
 
-`MockPlatformServices` でサービス全体を差し替えられます。
+テスト用サービスを差し替えるには、`ServiceLocator.Configure(...)` でテスト用プロバイダを設定するか、`InternalsVisibleTo` を通じて `SetServiceProvider` を直接呼びます。
 
 ```csharp
 [Fact]
 public void OnSave_ShowsSuccessMessage()
 {
-    var mockPlatform = new MockPlatformServices();
-    var presenter = new MyPresenter().WithPlatformServices(mockPlatform);
+    // テスト用サービスプロバイダを用意する
+    var mockMessages = new MockMessageService();
+    var sp = new DefaultServiceProvider();
+    sp.RegisterInstance<IMessageService>(mockMessages);
+    // ... 他のサービスも必要に応じて登録
+
+    var presenter = new MyPresenter();
+    ((IServiceProviderAware)presenter).SetServiceProvider(sp);   // InternalsVisibleTo が必要
 
     presenter.AttachView(mockView);
     presenter.Initialize();
     presenter.Dispatcher.Dispatch(StandardActions.Save);
 
-    Assert.True(mockPlatform.MessageService.InfoMessageShown);
-    Assert.True(mockPlatform.MessageService.HasCall(MessageType.Info, "Saved"));
+    Assert.True(mockMessages.InfoMessageShown);
+    Assert.True(mockMessages.HasCall(MessageType.Info, "Saved"));
 }
 ```
 

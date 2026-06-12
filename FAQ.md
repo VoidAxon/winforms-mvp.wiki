@@ -76,16 +76,16 @@ A.
 
 A. View の `ActionBinder` プロパティに `_binder.Add(action, button)` で登録します。Presenter 側は `Dispatcher.Register(action, handler)` でハンドラを登録します。詳しくは [ViewAction システム](Reference-ViewAction-System) または [Getting Started § 3](Getting-Started) を参照。
 
-### Q. `CanExecute` で Save ボタンを自動的にグレーアウトしたい
+### Q. `CanExecute` でボタンを自動的にグレーアウトしたい
 
 A.
 
 ```csharp
-Dispatcher.Register(StandardActions.Save, OnSave,
-    canExecute: () => View.HasUnsavedChanges);
+Dispatcher.Register(StandardActions.Delete, OnDelete,
+    canExecute: () => View.HasSelection);
 ```
 
-これでフレームワークが自動的にボタンの `Enabled` プロパティを切り替えます。状態が変わったとき (例: TextBox の TextChanged) は `Dispatcher.RaiseCanExecuteChanged()` を呼んでください。
+これでフレームワークが自動的にボタンの `Enabled` プロパティを切り替えます。状態が変わったとき (例: ListBox の SelectionChanged) は `Dispatcher.RaiseCanExecuteChanged()` を呼んでください。
 
 ### Q. 同じアクションに複数のボタン (ツールバー + メニュー) を紐付けたい
 
@@ -112,7 +112,7 @@ Dispatcher.Dispatch(MyActions.Open, "/path/to/file");
 
 ### Q. `IMessageService` を使うのに DI コンテナは必要ですか?
 
-A. 不要です。Presenter からは `Messages` プロパティで直接アクセスできます (`PlatformServices.Default` 経由)。
+A. 不要です。Presenter からは `Messages` プロパティで直接アクセスできます (`ServiceLocator.Current` 経由で解決されます)。
 
 業務サービス (`IUserRepository` 等) を Presenter に注入したい場合だけ、コンストラクタ注入 (+ 任意で DI コンテナ) を使います。詳しくは [Dependency Injection](Reference-DependencyInjection) を参照。
 

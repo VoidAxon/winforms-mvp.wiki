@@ -40,18 +40,19 @@ Presenter は WinForms に依存しないため、**UI スレッド不要・実�
 ## モックの全体像
 
 ```
-MockPlatformServices            (プラットフォームサービスを束ねるコンテナ)
+MockServices                    (モックサービスを束ね DefaultServiceProvider に登録するコンテナ)
    ├── MockMessageService       (Info/Warning/Error/Confirm の呼び出し記録)
    ├── MockDialogProvider       (Open/Save/Folder ダイアログの戻り値制御)
    ├── MockFileService          (in-memory ファイルシステム)
    ├── LoggerFactory            (既定は NullLoggerFactory・出力なし)
    └── MockWindowNavigator      (子ウィンドウ表示の検証)
+   .Provider                    (DefaultServiceProvider — presenter.WithServiceProvider(mock.Provider) に渡す)
 
 Mock<IXxxView>                  (View インターフェイス用のモック)
-業務依存 (IXxxRepository 等)     (Presenter のコンストラクタに注入。プラットフォームサービスとは別経路)
+業務依存 (IXxxRepository 等)     (Presenter のコンストラクタに注入。フレームワークサービスとは別経路)
 ```
 
-プラットフォームサービスのモックは `WinformsMVP.Samples.Tests/Mocks/` 配下にあります。**業務依存 (Repository など) は `MockPlatformServices` には含まれません** — それらは Presenter のコンストラクタに直接注入します (下記参照)。
+モックは `WinformsMVP.Samples.Tests/Mocks/` 配下にあります。**業務依存 (Repository など) は `MockServices` には含まれません** — それらは Presenter のコンストラクタに直接注入します (下記参照)。
 
 ---
 
@@ -60,27 +61,27 @@ Mock<IXxxView>                  (View インターフェイス用のモック)
 ```csharp
 public class UserEditorPresenterTests
 {
-    private readonly MockPlatformServices _platform;
-    private readonly MockUserRepository   _repository;   // 業務依存はコンストラクタ注入
-    private readonly MockUserEditorView   _view;
-    private readonly UserEditorPresenter  _presenter;
+    private readonly MockServices        _mockServices;
+    private readonly MockUserRepository  _repository;   // 業務依存はコンストラクタ注入
+    private readonly MockUserEditorView  _view;
+    private readonly UserEditorPresenter _presenter;
 
     public UserEditorPresenterTests()
     {
         // Arrange (共通) — 各テストで独立にインスタンス生成
-        _platform   = new MockPlatformServices();
-        _repository  = new MockUserRepository();
-        _view       = new MockUserEditorView();
+        _mockServices = new MockServices();
+        _repository   = new MockUserRepository();
+        _view         = new MockUserEditorView();
 
-        // プラットフォームサービスはプロパティ経由、業務依存 (Repository) はコンストラクタ経由
+        // フレームワークサービスは WithServiceProvider 経由、業務依存 (Repository) はコンストラクタ経由
         _presenter = new UserEditorPresenter(_repository)
-            .WithPlatformServices(_platform);
+            .WithServiceProvider(_mockServices.Provider);
 
         _presenter.AttachView(_view);
         _presenter.Initialize();
 
         // 初期化時の呼び出し記録をクリアして純粋なテスト実行に集中
-        _platform.Reset();
+        _mockServices.Reset();
         _view.MethodCalls.Clear();
     }
 
@@ -95,15 +96,15 @@ public class UserEditorPresenterTests
         _presenter.Dispatcher.Dispatch(StandardActions.Save);
 
         // Assert — 種別ブール + 本文は HasCall / GetLastCall().Message で検証
-        Assert.True(_platform.MessageService.InfoMessageShown);
-        Assert.True(_platform.MessageService.HasCall(MessageType.Info, "saved"));
+        Assert.True(_mockServices.MessageService.InfoMessageShown);
+        Assert.True(_mockServices.MessageService.HasCall(MessageType.Info, "saved"));
     }
 }
 ```
 
 **AAA パターン** (Arrange / Act / Assert) で書くと、テストの意図が明確になります。
 
-> **業務依存はコンストラクタ、プラットフォームサービスはプロパティ。** `MockPlatformServices` が束ねるのは Message/Dialog/File/Navigator (+ Logger) の **プラットフォームサービス** だけです。`IUserRepository` のような業務依存は Presenter のコンストラクタに注入します (`new UserEditorPresenter(_repository)`)。実例は [`MainEmailPresenterTests.cs`](https://github.com/VoidAxon/winforms-mvp/blob/master/tests/WinformsMVP.Samples.Tests/Presenters/MainEmailPresenterTests.cs) の `new MainEmailPresenter(_mockRepository).WithPlatformServices(_mockServices)` を参照。
+> **業務依存はコンストラクタ、フレームワークサービスは `WithServiceProvider`。** `MockServices` が束ねるのは Message/Dialog/File/Navigator (+ Logger) の **フレームワークサービス** だけです。`IUserRepository` のような業務依存は Presenter のコンストラクタに注入します (`new UserEditorPresenter(_repository)`)。実例は [`MainEmailPresenterTests.cs`](https://github.com/VoidAxon/winforms-mvp/blob/master/tests/WinformsMVP.Samples.Tests/Presenters/MainEmailPresenterTests.cs) の `new MainEmailPresenter(_mockRepository).WithServiceProvider(_mockServices.Provider)` を参照。
 
 ---
 
@@ -120,8 +121,8 @@ public void OnSave_WhenSaveFails_ShowsError()
 
     _presenter.Dispatcher.Dispatch(StandardActions.Save);
 
-    Assert.True(_platform.MessageService.ErrorMessageShown);
-    Assert.True(_platform.MessageService.HasCall(MessageType.Error, "Failed to save"));
+    Assert.True(_mockServices.MessageService.ErrorMessageShown);
+    Assert.True(_mockServices.MessageService.HasCall(MessageType.Error, "Failed to save"));
 }
 
 [Fact]
@@ -131,7 +132,7 @@ public void OnDelete_WithoutSelection_ShowsWarning()
 
     _presenter.Dispatcher.Dispatch(StandardActions.Delete);
 
-    Assert.True(_platform.MessageService.WarningMessageShown);
+    Assert.True(_mockServices.MessageService.WarningMessageShown);
 }
 ```
 
@@ -142,8 +143,8 @@ public void OnDelete_WithoutSelection_ShowsWarning()
 public void OnImport_WhenUserSelectsFile_ImportsContent()
 {
     // 戻り値をセット — OpenFileDialogResult は string。値を入れると Ok(その値)、空/null なら Cancel が返る
-    _platform.DialogProvider.OpenFileDialogResult = "C:\\users.csv";
-    _platform.FileService.AddFile("C:\\users.csv", "id,name\n1,John");
+    _mockServices.DialogProvider.OpenFileDialogResult = "C:\\users.csv";
+    _mockServices.FileService.AddFile("C:\\users.csv", "id,name\n1,John");
 
     _presenter.Dispatcher.Dispatch(ImportActions.Import);
 
@@ -154,7 +155,7 @@ public void OnImport_WhenUserSelectsFile_ImportsContent()
 [Fact]
 public void OnImport_WhenUserCancels_DoesNothing()
 {
-    _platform.DialogProvider.OpenFileDialogResult = null;   // null/空 → Cancel をシミュレート
+    _mockServices.DialogProvider.OpenFileDialogResult = null;   // null/空 → Cancel をシミュレート
 
     _presenter.Dispatcher.Dispatch(ImportActions.Import);
 
@@ -170,7 +171,7 @@ public void OnImport_WhenUserCancels_DoesNothing()
 [Fact]
 public void OnLoadConfig_ReadsFromFileSystem()
 {
-    _platform.FileService.AddFile("C:\\config.json", "{ \"theme\": \"dark\" }");
+    _mockServices.FileService.AddFile("C:\\config.json", "{ \"theme\": \"dark\" }");
 
     _presenter.Dispatcher.Dispatch(ConfigActions.Load);
 
@@ -185,7 +186,7 @@ public void OnSaveConfig_WritesToFileSystem()
     _presenter.Dispatcher.Dispatch(ConfigActions.Save);
 
     Assert.Equal("{ \"theme\": \"light\" }",
-        _platform.FileService.ReadAllText("C:\\config.json"));
+        _mockServices.FileService.ReadAllText("C:\\config.json"));
 }
 ```
 
@@ -196,11 +197,11 @@ public void OnSaveConfig_WritesToFileSystem()
 public void OnDelete_UserConfirms_RemovesItem()
 {
     _view.SelectedId = 42;
-    _platform.MessageService.ConfirmYesNoResult = true;   // Yes を選択
+    _mockServices.MessageService.ConfirmYesNoResult = true;   // Yes を選択
 
     _presenter.Dispatcher.Dispatch(StandardActions.Delete);
 
-    Assert.True(_platform.MessageService.ConfirmDialogShown);
+    Assert.True(_mockServices.MessageService.ConfirmDialogShown);
     Assert.True(_repository.WasDeleted(42));
 }
 
@@ -208,11 +209,11 @@ public void OnDelete_UserConfirms_RemovesItem()
 public void OnDelete_UserDeclines_DoesNotRemove()
 {
     _view.SelectedId = 42;
-    _platform.MessageService.ConfirmYesNoResult = false;  // No を選択
+    _mockServices.MessageService.ConfirmYesNoResult = false;  // No を選択
 
     _presenter.Dispatcher.Dispatch(StandardActions.Delete);
 
-    Assert.True(_platform.MessageService.ConfirmDialogShown);
+    Assert.True(_mockServices.MessageService.ConfirmDialogShown);
     Assert.False(_repository.WasDeleted(42));
 }
 ```
@@ -228,11 +229,11 @@ public void OnDelete_UserDeclines_DoesNotRemove()
 public void OnEditUser_OpensEditorAndReloadsOnSuccess()
 {
     _view.SelectedUserId = 1;
-    _platform.WindowNavigator.ShowModalBoolResult = true;   // Ok を返す
+    _mockServices.WindowNavigator.ShowModalBoolResult = true;   // Ok を返す
 
     _presenter.Dispatcher.Dispatch(MainActions.EditUser);
 
-    Assert.True(_platform.WindowNavigator.ShowModalCalls
+    Assert.True(_mockServices.WindowNavigator.ShowModalCalls
         .Any(p => p is EditUserPresenter));
     Assert.True(_view.ReloadCalled);
 }
@@ -241,7 +242,7 @@ public void OnEditUser_OpensEditorAndReloadsOnSuccess()
 public void OnEditUser_WhenCancelled_DoesNotReload()
 {
     _view.SelectedUserId = 1;
-    _platform.WindowNavigator.ShowModalBoolResult = false;   // Cancel を返す
+    _mockServices.WindowNavigator.ShowModalBoolResult = false;   // Cancel を返す
 
     _presenter.Dispatcher.Dispatch(MainActions.EditUser);
 
@@ -253,7 +254,7 @@ public void OnEditUser_WhenCancelled_DoesNotReload()
 
 ### ロギングを検証する
 
-既定の `MockPlatformServices` は `NullLoggerFactory` を使うのでログ出力はありません (テストを汚さない)。ログ内容を検証したい場合は、エントリを記録する小さな `ILogger` を**自分で用意し**、`DefaultPlatformServices` 経由で差し込みます (テストプロジェクトに専用モックは同梱されていません)。
+既定の `MockServices` は `NullLoggerFactory` を使うのでログ出力はありません (テストを汚さない)。ログ内容を検証したい場合は、エントリを記録する小さな `ILogger` を**自分で用意し**、`DefaultServiceProvider` 経由で差し込みます (テストプロジェクトに専用モックは同梱されていません)。
 
 ```csharp
 // 記録用ロガー (テストファイル内などに用意する小さなヘルパー)
@@ -276,9 +277,10 @@ private class RecordingLoggerFactory : ILoggerFactory
 public void OnSave_LogsSuccess()
 {
     var loggerFactory = new RecordingLoggerFactory();
-    var platform = new DefaultPlatformServices(null, loggerFactory);   // (register, loggerFactory)
+    var sp = new DefaultServiceProvider();
+    sp.RegisterInstance<WinformsMVP.Logging.ILoggerFactory>(loggerFactory);
 
-    var presenter = new MyPresenter().WithPlatformServices(platform);
+    var presenter = new MyPresenter().WithServiceProvider(sp);
     presenter.AttachView(_view);
     presenter.Initialize();
 
@@ -355,11 +357,11 @@ Assert.Equal(InteractionStatus.Ok, sink.Closed[0].status);
 // ✅ コンストラクタで毎回新規生成 (xUnit はテストごとにクラスを new する)
 public class MyTests
 {
-    private readonly MockPlatformServices _platform = new MockPlatformServices();
+    private readonly MockServices _mockServices = new MockServices();
 }
 
 // ❌ static フィールドで共有するとテスト間で状態が汚染される
-private static MockPlatformServices _platform = new MockPlatformServices();
+private static MockServices _mockServices = new MockServices();
 ```
 
 ### 2. AAA パターンで書く
@@ -370,13 +372,13 @@ public void TestName()
 {
     // Arrange — テストデータ・モック設定
     _view.TaskText = "Test";
-    _platform.MessageService.ConfirmYesNoResult = true;
+    _mockServices.MessageService.ConfirmYesNoResult = true;
 
     // Act — テスト対象のアクション
     _presenter.Dispatcher.Dispatch(MyActions.DoSomething);
 
     // Assert — 期待値の検証
-    Assert.True(_platform.MessageService.InfoMessageShown);
+    Assert.True(_mockServices.MessageService.InfoMessageShown);
 }
 ```
 
@@ -401,7 +403,7 @@ TestAddTask()
 public void OnSave_ShowsMessageAndUpdatesView()
 {
     _presenter.Dispatcher.Dispatch(StandardActions.Save);
-    Assert.True(_platform.MessageService.InfoMessageShown);
+    Assert.True(_mockServices.MessageService.InfoMessageShown);
     Assert.Equal(1, _view.SavedCount);
 }
 
@@ -418,12 +420,12 @@ public void TestEverything()
 ```csharp
 public MyTests()
 {
-    _presenter = new MyPresenter().WithPlatformServices(_platform);
+    _presenter = new MyPresenter().WithServiceProvider(_mockServices.Provider);
     _presenter.AttachView(_view);
     _presenter.Initialize();
 
     // 初期化で発生した呼び出し記録をクリア
-    _platform.Reset();
+    _mockServices.Reset();
     _view.MethodCalls.Clear();
 }
 ```
@@ -435,7 +437,6 @@ public class MockUserEditorView : IUserEditorView
 {
     public string UserName { get; set; }
     public string Email { get; set; }
-    public bool HasUnsavedChanges { get; set; }
 
     public List<string> MethodCalls { get; } = new List<string>();
 
