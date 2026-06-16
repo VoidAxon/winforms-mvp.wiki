@@ -175,8 +175,8 @@ private void OnEditCustomer(int id)
 // Program.cs
 DialogDefaults.FileOpenErrorMessage    = "ファイルを開くに失敗しました";
 DialogDefaults.FileSaveErrorMessage    = "ファイルの保存に失敗しました";
-DialogDefaults.FolderBrowseErrorMessage = "フォルダの選択に失敗しました";
-DialogDefaults.DefaultErrorCaption      = "エラー";
+DialogDefaults.FolderSelectErrorMessage = "フォルダの選択に失敗しました";
+DialogDefaults.DefaultMessageCaption    = "エラー";
 ```
 
 ### メリット
@@ -462,7 +462,7 @@ public void OnSave_WhenExceptionThrown_ShowsError()
 {
     _repository.SaveShouldThrow = true;   // 業務依存はコンストラクタ注入した mock repo
 
-    _presenter.Dispatcher.Dispatch(StandardActions.Save);
+    _view.Binder.Dispatch(StandardActions.Save);
 
     Assert.True(_platform.MessageService.ErrorMessageShown);
     Assert.True(_platform.MessageService.HasCall(MessageType.Error, "Failed to save"));

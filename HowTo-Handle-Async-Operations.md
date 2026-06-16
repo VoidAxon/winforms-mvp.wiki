@@ -154,7 +154,7 @@ public class ImportProgress
 ```csharp
 public async Task ImportAsync(string filePath, IProgress<ImportProgress> progress)
 {
-    var rows = await File.ReadAllLinesAsync(filePath);
+    var rows = await Task.Run(() => File.ReadAllLines(filePath));
 
     for (int i = 0; i < rows.Length; i++)
     {
@@ -224,7 +224,7 @@ public class ImportPresenter : WindowPresenterBase<IImportView>
 ```csharp
 public async Task ImportAsync(string filePath, CancellationToken cancellationToken)
 {
-    var rows = await File.ReadAllLinesAsync(filePath, cancellationToken);
+    var rows = await Task.Run(() => File.ReadAllLines(filePath), cancellationToken);
 
     foreach (var row in rows)
     {
@@ -418,7 +418,7 @@ public async Task OnRefresh_LoadsData()
     _platform.CustomerRepository.SetupGetAllAsync(
         new[] { new Customer { Name = "Alice" } });
 
-    _presenter.Dispatcher.Dispatch(StandardActions.Refresh);
+    _view.Binder.Dispatch(StandardActions.Refresh);
 
     // 非同期完了を待つ
     await Task.Yield();
@@ -433,7 +433,7 @@ public async Task OnRefresh_WhenRepositoryThrows_ShowsError()
 {
     _platform.CustomerRepository.GetAllAsyncShouldThrow = true;
 
-    _presenter.Dispatcher.Dispatch(StandardActions.Refresh);
+    _view.Binder.Dispatch(StandardActions.Refresh);
     await Task.Yield();
 
     Assert.True(_platform.MessageService.ErrorMessageShown);
