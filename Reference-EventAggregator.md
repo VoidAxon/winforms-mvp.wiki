@@ -49,7 +49,7 @@
 
 | 状況 | 代わりに使うべき手段 |
 |------|----------------|
-| 親子間の単純な調整 | 親が子のメソッドを直接呼ぶ |
+| 親子間の調整 | まず共有 Model / 局所イベントを検討。本物の一回的コマンドのときだけ子のメソッドを直接呼ぶ (`public` にしない — `private` 既定 / `internal` / 縫い目が要れば接口)。詳細は [Presenter の責務](Concept-Presenter-Responsibilities) |
 | View → Presenter の通信 | View のイベント または ViewAction |
 | 同一 Presenter 内 | 単なる private メソッド呼び出し |
 | 共有ステート (注文・認証等) | 共有 Service が状態を持ち、Service からイベント発火 |
@@ -215,7 +215,7 @@ private void OnGetOrderSnapshot(GetOrderSnapshotRequest request)
 
 | パターン | 結合度 | 用途 | 例 |
 |---------|------|----|----|
-| **public メソッド** | 直接参照 | 親子の調整 | `childPresenter.AddProduct()` |
+| **直接メソッド呼び出し** (非 `public`) | 直接参照 | 親子の一回的コマンド | 子の `internal` / `private` ハンドラを親が呼ぶ |
 | **共有 Service** | Service 参照 | 共有ステート | `orderService.AddProduct()` |
 | **EventAggregator** | 結合なし | Presenter 横断のイベント | `eventAggregator.Publish(...)` |
 
@@ -317,7 +317,7 @@ C# 8.0 以下なら `get; private set;` か `readonly` フィールドを使い�
 
 EventAggregator は間接層を追加するため、必要な場面でだけ使います。
 
-- 親子間 → public メソッド
+- 親子間 → まず共有 Model / 局所イベント。一回的コマンドのみ直接呼び出し (非 `public`)
 - 共有ステート → 共有 Service
 - 横断的関心事 → EventAggregator
 
