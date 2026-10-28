@@ -25,16 +25,16 @@
 
 **原因**: `ServiceLocator.Current` にサービスが登録されていない (View レジストリが空など)。
 
-**対処**: `Program.Main` で `ServiceLocator.Configure(...)` を呼んで View レジストリ等を登録する。
+**対処**: `Program.Main` で `MvpApplication.Configure(...)` を呼び、View を登録する (テンプレートの `Program.cs` と同じ)。
 
 ```csharp
 var register = new ViewMappingRegister();
 register.RegisterFromAssembly(Assembly.GetExecutingAssembly());
 
-ServiceLocator.Configure(reg =>
+MvpApplication.Configure(services: reg =>
 {
     reg.RegisterInstance<IViewMappingRegister>(register);
-    reg.RegisterInstance<WinformsMVP.Logging.ILoggerFactory>(new DebugLoggerFactory());
+    reg.RegisterInstance<Kibinago.Logging.ILoggerFactory>(new DebugLoggerFactory());
 });
 ```
 
@@ -127,7 +127,7 @@ register.RegisterFromAssembly(typeof(SomeFormInOtherDll).Assembly);
 2. `View.ActionBinder` プロパティが `null` を返している
 
    ```csharp
-   public ViewActionBinder ActionBinder => _binder;   // ← 戻り値が _binder か
+   public IViewActionBinder ActionBinder => _binder;   // ← 戻り値が _binder か
    ```
 
    `null` を返すと **Explicit パターン** になり、自動 Bind が走らない (詳しくは [ViewAction システム § Implicit vs Explicit](Reference-ViewAction-System#implicit-パターン-vs-explicit-パターン))。
@@ -147,7 +147,8 @@ register.RegisterFromAssembly(typeof(SomeFormInOtherDll).Assembly);
 **対処**:
 
 ```csharp
-View.InputChanged += (s, e) => Dispatcher.RaiseCanExecuteChanged();
+// OnViewAttached
+SubscribeViewEvent(h => View.InputChanged += h, h => View.InputChanged -= h, Dispatcher.RaiseCanExecuteChanged);
 ```
 
 詳しくは [ViewAction システム § 状態変化への対応](Reference-ViewAction-System#状態変化への対応) 参照。
@@ -191,9 +192,6 @@ View.InputChanged += (s, e) => Dispatcher.RaiseCanExecuteChanged();
 ```csharp
 protected override bool CanClose(CloseReason reason)
 {
-    if (reason == CloseReason.SystemShutdown || reason == CloseReason.TaskManager)
-        return true;
-
     if (_changeTracker.IsChanged && !Messages.ConfirmYesNo("Discard?", "Confirm"))
         return false;
 
@@ -201,44 +199,67 @@ protected override bool CanClose(CloseReason reason)
 }
 ```
 
-詳しくは [HowTo: ウィンドウクローズを扱う § Scenario 2](HowTo-Handle-Window-Closing#scenario-2-dirty-check-on-close) 参照。
+詳しくは [HowTo: ウィンドウクローズを扱う § Scenario 2](HowTo-Handle-Window-Closing#シナリオ-2-クローズ時のダーティチェック) 参照。
 
 ### Form 側にクローズコードが必要か?
 
 **必要ない。** `IWindowView` にはクローズメンバーが存在しません。Forms にクローズ用のボイラープレートは不要です。クローズ制御はすべて Presenter の `CanClose` override と基底 `RequestClose(...)` メソッドで行います。
 
-### Save 後に「変更を破棄しますか?」と二重に聞かれる
+「閉じる」ボタンも `btnClose_Click => Close()` ではなく ViewAction にします。`RequestClose` は X と同じゲートを通るので、未保存の編集があれば X と同じ確認が出ます:
 
-`WindowLifecycleController` が Push 起点の閉じを識別して Pull ゲートをスキップするため、この二重確認は **構造的に発生しません**。`AcceptChanges` の呼び出し順序にも依存しません。`AcceptChanges` はモデル状態を確定するために呼びます。
+```csharp
+Dispatcher.Register(StandardActions.Close, () => RequestClose(InteractionStatus.Cancel));
+```
+
+### `RequestClose` を呼んだのに閉じない
+
+**原因**: 開いているウィンドウへの `RequestClose` は `CanClose` / `CanCloseAsync` を通ります (`CloseReason.Normal`)。ゲートが `false` を返すと (確認で「いいえ」、処理中フラグで拒否など) ウィンドウは開いたままで、渡した結果は捨てられます。非同期ゲートの判定待ちの間は、新しいクローズも始まりません。
+
+**対処**:
+
+- 保存 / 破棄のハンドラでは、`RequestClose` の **前に** `AcceptChanges` でダーティ状態を確定させる (次項)。
+- `_isSaving` のようなフラグで拒否するゲートなら、ハンドラは `RequestClose` の **前に** そのフラグを下ろす。
+
+### Save / 破棄ボタンで「変更を破棄しますか?」と聞かれる
+
+**原因**: Push ハンドラが `RequestClose` の前にダーティ状態を確定させていない。`RequestClose` も X と同じ `CanClose` を通るので、ダーティのままだと確認が出ます。
+
+**対処**: 保存後 (破棄の場合も) に `AcceptChanges` を呼んでから `RequestClose` する。これで `CanClose` はクリーンな状態を見て、確認なしに閉じます。
 
 ```csharp
 private void OnSave()
 {
-    SaveData();
-    _changeTracker.AcceptChanges();            // model state only
+    SaveData(_order);
+    _changeTracker.AcceptChanges();            // finalize the dirty state first
     RequestClose(result, InteractionStatus.Ok);
+}
+
+private void OnDiscard()
+{
+    _changeTracker.AcceptChanges();            // stop tracking the discarded edits (not "saved")
+    RequestClose(InteractionStatus.Cancel);
 }
 ```
 
-詳細は [Window Closing Model — single-source-of-truth invariant](Concept-Window-Closing-Model#single-source-of-truth-invariant) を参照。
+書き方 2 (毎回 View から新しいモデルを作る) では `AcceptChanges(saved)` / `AcceptChanges(ReadModel())` を使います。
+
+詳細は [ウィンドウクローズモデル — 単一正本の不変条件](Concept-Window-Closing-Model#単一正本の不変条件) を参照。
+
+### `ShowWindow` が `null` を返す / ウィンドウが一瞬も表示されない
+
+**原因**: Presenter が初期化中 (`OnInitialize`、`OnInitializeAsync` の最初の `await` まで) に `RequestClose` を呼んだ。これは表示のキャンセルで、ウィンドウは表示されません (ゲートも通りません)。モーダルは `RequestClose` の結果を返し、非モーダルの `ShowWindow` は `onClosed` を呼んだ後に `null` を返します。`Connect` した Form は `Load` で不可視のまま閉じられます。
+
+**対処**: 意図した動作なら、`ShowWindow` の戻り値の `null` を確認する。意図していないなら、初期化中に `RequestClose` を呼ぶ経路を見直す。詳しくは [HowTo: ウィンドウクローズを扱う § シナリオ 8](HowTo-Handle-Window-Closing#シナリオ-8-表示前に開くのを取りやめる)。
 
 ### システムシャットダウン時にダーティ確認ダイアログが出てフリーズ
 
-**原因**: `CanClose` で `CloseReason` をチェックしていない。
+**原因**: シャットダウン・タスクマネージャーによる終了は `CanClose` / `CanCloseAsync` に届きません (フレームワークが確認なしで許可します)。それでも確認が出るなら、確認が `CanClose` の外にあります — Form の `FormClosing` ハンドラや Form 側のボタン処理で `MessageBox` を出している、など。
 
-**対処**:
+**対処**: 未保存の確認は `CanClose` / `CanCloseAsync` だけに書き、Form には閉じる処理を書かない (「閉じる」ボタンも ViewAction で `RequestClose(InteractionStatus.Cancel)`)。理由 (`CloseReason`) のチェックは不要です。
 
 ```csharp
 protected override bool CanClose(CloseReason reason)
-{
-    if (reason == CloseReason.SystemShutdown || reason == CloseReason.TaskManager)
-        return true;   // never block
-
-    if (_changeTracker.IsChanged && !Messages.ConfirmYesNo(...))
-        return false;
-
-    return true;
-}
+    => !_changeTracker.IsChanged || Messages.ConfirmYesNo("変更を破棄しますか？");
 ```
 
 ---
@@ -247,20 +268,38 @@ protected override bool CanClose(CloseReason reason)
 
 ### `IsChanged` が常に `true` になる
 
-**原因**: 型 `T` が値等価性 (`Equals` / `IEquatable<T>`) を実装しておらず、`Clone()` も実装していない。
+**原因 (上から順にチェック)**:
 
-**対処**: 以下のいずれか。
+1. 渡した `comparer` / `ChangeTrackingPolicy<T>` の比較が参照比較になっている (例 `(a, b) => a == b`)。スナップショットは別インスタンスなので常に「異なる」と判定される
+2. モデルに編集と無関係に変わる値 (更新日時・監査用タイムスタンプなど) がある。既定の内容比較はすべてのフィールドを比較する
+3. `mvp.ChangeTracking.UseCloner(...)` / `For<T>(policy)` で登録した複製が、元と内容的に等しいコピーを返していない
 
-1. `T` に `ICloneable` を実装し、`Equals` を override する
-2. グローバルフックでリフレクション深いコピー・比較を使う (デフォルト)
+**対処**: 既定の内容比較 (`comparer` を渡さない) に戻すか、編集対象のフィールドだけを比較する comparer をポリシーで渡す。
+
+```csharp
+mvp.ChangeTracking.For(new ChangeTrackingPolicy<Order>(
+    o => (Order)o.Clone(),                      // 検証済みの深いコピー
+    (a, b) => a.SameEditableContent(b)));       // タイムスタンプを無視して比較
+```
 
 詳しくは [ChangeTracker § 解決順序](Reference-ChangeTracker#スナップショット-複製-の解決順序) 参照。
 
-### `RejectChanges()` を呼んでも元に戻らない
+### 編集しても `IsChanged` が `false` のまま
 
-**原因**: `Clone()` の実装が浅いコピー (参照型プロパティが共有されている)。
+**原因 (上から順にチェック)**:
 
-**対処**: ネストされたオブジェクトとコレクションも `Clone()` する。
+1. `_order = _repository.Load(...)` のように変数を別のオブジェクトに差し替えた。tracker は作成時に渡されたオブジェクトを追跡し続ける → 差し替えたら `TrackChanges(_order)` で tracker を作り直す
+2. 編集値が View にしか無い (書き方 2)。`IsChanged` は追跡中のオブジェクトしか見ない → `IsChangedWith(ReadModel())` を使う
+3. 書き方 2 で、保存後に引数なしの `AcceptChanges()` を呼んだ。最初の古いオブジェクトを撮り直してしまう → `AcceptChanges(saved)` を使う
+4. ネストされたオブジェクトの編集だけが見えない場合: 下記「ネストされたオブジェクトの編集が検出されない」
+
+詳しくは [ChangeTracker § 2 つの使い方](Reference-ChangeTracker#2-つの使い方) 参照。
+
+### ネストされたオブジェクトの編集が検出されない
+
+**原因**: ポリシーまたは `IObjectCloner` で登録した複製 (例 手書きの `Clone()`) が浅いコピーになっている (参照型プロパティがスナップショットと共有されている)。既定のリフレクション深いコピーではこの問題は起きない。`ICloneable` は実装していても使われない。
+
+**対処**: ネストされたオブジェクトとコレクションも `Clone()` する (または登録をやめて既定の深いコピーを使う)。
 
 ```csharp
 public object Clone()
@@ -291,23 +330,31 @@ public object Clone()
    _subscription.Dispose();   // ← 解除されている
    ```
 
-2. 購読者の参照が GC で消えている (弱参照)
+2. Presenter (と `Disposables` バッグ) がすでに Dispose されている
 
-   Presenter インスタンスへの強い参照がどこかに残っているか確認する。
+   `.DisposeWith(Disposables)` で登録した購読は Presenter の Dispose 時に解除される。発行時点で購読側の Presenter がまだ生きているか確認する。(購読は強参照なので GC で消えることはない)
 
 3. メッセージ型が異なる
 
    `Publish(new MyMessageV2())` に対し `Subscribe<MyMessageV1>(handler)` は反応しない。
 
+4. 発行側と購読側で別のインスタンスを使っている
+
+   Presenter ごとに `new EventAggregator()` すると互いに届かない。フレームワークが既定登録するシングルトンの `IEventAggregator` をコンストラクタ注入するか、`ServiceLocator.Current.ResolveRequired<IEventAggregator>()` で解決して共有する。
+
+5. アグリゲーターを作ったサービスプロバイダが破棄されている
+
+   `EventAggregator` は `IDisposable` で、生成したプロバイダの破棄時に Dispose される (以後 `Publish` は何も配送しない)。`ServiceLocator.Configure` / `MvpApplication.Configure` を再度呼ぶと前のプロバイダが破棄されるため、それ以前に解決したインスタンスを保持し続けていないか確認する。設定は起動時に 1 回だけ行う。
+
 ### バックグラウンドスレッドから `Publish` するとクロススレッド例外
 
-**原因**: `EventAggregator` が UI スレッド以外で構築された。
+**原因**: マーシャリング先のコンテキストが無い。各購読は `Subscribe` を呼んだ時点のスレッドの `SynchronizationContext` へマーシャリングするため、ワーカースレッド (コンテキスト無し) で購読すると、ハンドラは発行スレッドで実行される。
 
-**対処**: `EventAggregator` の `new` を **UI スレッド上** (`Program.Main` 等) で行う。
+**対処**: 購読は UI スレッド (Presenter の `OnViewAttached` / `OnInitialize` など) で行う。アグリゲーターをどのスレッドで生成したかは関係しない。
 
 ```csharp
-// Program.Main 内で
-var eventAggregator = new EventAggregator();   // ← UI スレッド
+// UI スレッド上の Presenter で購読する — どのスレッドから Publish しても UI スレッドで実行される
+_events.Subscribe<DataLoadedMessage>(OnDataLoaded).DisposeWith(Disposables);
 ```
 
 ---
@@ -371,10 +418,10 @@ public class EditUserParameters
 **対処**: `Program.Main` で `DebugLoggerFactory` か M.E.L. アダプタを設定する。
 
 ```csharp
-ServiceLocator.Configure(reg =>
+MvpApplication.Configure(services: reg =>
 {
     reg.RegisterInstance<IViewMappingRegister>(register);
-    reg.RegisterInstance<WinformsMVP.Logging.ILoggerFactory>(new DebugLoggerFactory());   // VS Debug ウィンドウに出力
+    reg.RegisterInstance<Kibinago.Logging.ILoggerFactory>(new DebugLoggerFactory());   // VS Debug ウィンドウに出力
 });
 ```
 
@@ -382,28 +429,26 @@ ServiceLocator.Configure(reg =>
 
 ### Application Insights / Seq に流したい
 
-`Microsoft.Extensions.Logging` 経由で接続できますが、メインパッケージは M.E.L. に依存していません。アプリ側に ~30 行のアダプタを書く必要があります。完成サンプルが `samples/MultiProjectDemo.Shell/Logging/` にあります。詳しくは [Logging § M.E.L. プロバイダのつなぎ方](Reference-Logging#mel-プロバイダのつなぎ方) 参照。
+`Microsoft.Extensions.Logging` 経由で接続できますが、メインパッケージは M.E.L. に依存していません。アプリ側に ~30 行のアダプタを書く必要があります。完成サンプルが [`samples/MultiProjectDemo.Shell/Logging/`](https://github.com/VoidAxon/winforms-mvp/tree/master/samples/MultiProjectDemo.Shell/Logging) にあります。詳しくは [Logging § M.E.L. プロバイダのつなぎ方](Reference-Logging#mel-プロバイダのつなぎ方) 参照。
 
 ---
 
 ## テスト
 
-### `SetServiceProvider(...)` 後も `Messages` プロパティがデフォルトを返す
+### テストで `Messages` などのプロパティがフェイクを使わない / 例外になる
 
-**原因**: `SetServiceProvider` を `Initialize()` の **後** に呼んでいる。
+**原因**: サービスを `PresenterTestHost.Start` に渡していない、または `Start` の **後** にプロバイダへ登録している。Presenter はフレームワークサービスを一度だけ解決します。渡したプロバイダにないサービスはエラーになり、グローバルの `ServiceLocator.Current` で補われることはありません。
 
-**対処**: `SetServiceProvider` は **`Initialize()` より前**に呼ぶ。制約はそれだけで、`AttachView` との前後は問わない (下の例では `AttachView` より前に呼んでいる)。
+**対処**: プロバイダを第 1 引数で渡し、差し替えは `Start` の **前** に登録する。
 
 ```csharp
-var sp = new DefaultServiceProvider();
-sp.RegisterInstance<IMessageService>(mockMessages);
-// ...
-var presenter = new MyPresenter();
-((dynamic)presenter).SetServiceProvider(sp);   // 先 (InternalsVisibleTo または dynamic 経由)
+var fakes = TestServices.CreateFakes();                              // Kibinago.Testing
+fakes.Provider.RegisterInstance<IToastService>(new MyToasts());      // 差し替えるなら先に
 
-presenter.AttachView(mockView);
-presenter.Initialize();   // 後
+PresenterTestHost.Start(fakes.Provider, new MyPresenter(), mockView); // 後 (アタッチ + 初期化)
 ```
+
+Presenter がコンストラクタで `Messages` / `Logger` などを使っていると `Start(services, ...)` は `InvalidOperationException` になります。その処理は `OnViewAttached` / `OnInitialize` に移してください。
 
 ### `private OnSave()` をテストから呼べない
 
@@ -417,24 +462,24 @@ mockView.Binder.Dispatch(StandardActions.Save);   // 本物の経路
 
 これで `CanExecute` も評価され、production と同じ経路をテストできます。詳しくは [HowTo: Presenter をテストする § テストを駆動するときのルール](HowTo-Test-A-Presenter#テストを駆動するときのルール) 参照。
 
-### `MockWindowNavigator` で結果を設定しても反映されない
+### `FakeWindowNavigator` のモーダルで `UnscriptedInteractionException` / 結果が `Error` になる
 
-**原因**: 設定したプロパティが、呼び出したオーバーロードに対応していない。`MockWindowNavigator` は 2 つの別プロパティで戻りを制御します。
+**原因**: `FakeWindowNavigator` は、答えを用意していないモーダル表示を例外にします (想定外の画面が黙って `Cancel` 扱いにならないように)。答えは `RespondTo<TPresenter, …>` の **Presenter の型** で選ばれるため、別の型 (例: インターフェイスや兄弟クラス) で登録していると一致しません。また、呼び出し側が期待する結果型と違う型の値を返すと、本番の `WindowNavigator` と同じく `InteractionStatus.Error` になります。
 
-- **結果あり版** `ShowWindowAsModal<…, TResult>` → `ShowModalBoolResult` (`true`→`Ok` / `false`→`Cancel`) を見る。`ShowModalInteractionResult` は無視される。
-- **結果なし版** `ShowWindowAsModal<…>` → `ShowModalInteractionResult` をそのまま返す。
-
-**対処**: 呼び出すオーバーロードに合うプロパティを設定する。
+**対処**: 実際に表示される Presenter の型 (またはその基底型) と、呼び出し側の `TResult` に合わせて登録する。
 
 ```csharp
-// 結果あり版を駆動するなら ShowModalBoolResult
-_platform.WindowNavigator.ShowModalBoolResult = false;   // Cancel をシミュレート
+// Navigator.For(new CustomerSearchPresenter(repo)).WithParam(keyword).ShowAsModal<Customer>() を駆動する
+fakes.Navigator.RespondTo<CustomerSearchPresenter, Customer>(r => InteractionResult<Customer>.Ok(alice));
 
-// 結果なし版を駆動するなら ShowModalInteractionResult
-_platform.WindowNavigator.ShowModalInteractionResult = InteractionResult.Error("失敗");
+// 結果なし版 (ShowWindowAsModal<TPresenter>) は RespondTo<TPresenter>
+fakes.Navigator.RespondTo<AboutPresenter>(_ => InteractionResult.Ok());
+
+// どのモーダルも気にしないテストなら
+fakes.Navigator.CancelUnscripted();
 ```
 
-なお結果あり版の `Value` は常に `default(TResult)` です。特定の戻り値が必要なら `MockWindowNavigator` を拡張してください。
+例外メッセージに、問い合わせられた Presenter の型名が含まれます。
 
 ---
 

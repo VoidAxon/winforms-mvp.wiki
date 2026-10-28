@@ -1,6 +1,6 @@
 # Platform Services
 
-`Platform Services` は、UI 操作・I/O・ロギング・ウィンドウナビゲーション等を **WinForms から切り離された抽象** として提供するサービス群です。
+`Platform Services` は、UI 操作・ロギング・ウィンドウナビゲーション等を **WinForms から切り離された抽象** として提供するサービス群です。
 Presenter は `MessageBox.Show()` や `new OpenFileDialog()` を直接呼びません。代わりにこれらのサービスを使うことで、Presenter が WinForms に依存しない状態を保ち、単体テストでモックに差し替えられます。
 
 > **MVP の鉄則 2** ([Presenter は UI 型を直接扱わない](Concept-MVP-Pattern#3-つの鉄則-three-iron-rules)) を実現する中核機構です。
@@ -13,7 +13,7 @@ Presenter は `MessageBox.Show()` や `new OpenFileDialog()` を直接呼びま�
 - [`IMessageService` — メッセージダイアログ](#imessageservice--メッセージダイアログ)
 - [アンカー付きフィードバック (View 層)](#アンカー付きフィードバック-view-層)
 - [`IDialogProvider` — システムダイアログ](#idialogprovider--システムダイアログ)
-- [`IFileService` — ファイル I/O](#ifileservice--ファイル-io)
+- [ファイル・データベース・HTTP](#ファイルデータベースhttp)
 - [`ILogger` / `ILoggerFactory` — ロギング](#ilogger--iloggerfactory--ロギング)
 - [`IWindowNavigator` — ウィンドウナビゲーション](#iwindownavigator--ウィンドウナビゲーション)
 - [`InteractionResult<T>` — 失敗しうる操作のラッパー](#interactionresultt--失敗しうる操作のラッパー)
@@ -26,15 +26,17 @@ Presenter は `MessageBox.Show()` や `new OpenFileDialog()` を直接呼びま�
 
 ## 全体構成
 
-サービスはすべて `ServiceLocator.Current` (`IServiceProvider`) から解決されます。デフォルトでは `DefaultServiceProvider` がフレームワーク組み込みサービスをプリシードしており、アプリ起動時に `ServiceLocator.Configure(...)` か `ServiceLocator.Current` への代入で差し替えられます。
+サービスはすべて `ServiceLocator.Current` (`IServiceProvider`) から解決されます。デフォルトでは `DefaultServiceProvider` がフレームワーク組み込みサービスをプリシードしており、アプリ起動時に `MvpApplication.Configure(...)` (推奨) / `ServiceLocator.Configure(...)` / `ServiceLocator.Current` への代入で差し替えられます ([サービスの構成](#サービスの構成-servicelocator) 参照)。
 
 | サービス | インターフェイス | 用途 |
 |---------|---------------|----|
 | メッセージ | `IMessageService` | 情報・警告・エラー・確認ダイアログ |
+| トースト | `IToastService` | 隅に積み上がる非ブロッキング通知 (詳細は [トースト通知](Reference-Toast-Notifications)) |
+| 処理中 | `IBusyIndicator` | Presenter の `ShowBusy()` から使う。待ちカーソルとウィンドウの入力ブロック、設定でオーバーレイ (詳細は [処理中を示す](HowTo-Show-Busy)) |
 | システムダイアログ | `IDialogProvider` | OpenFile / SaveFile / FolderBrowser 等 |
-| ファイル I/O | `IFileService` | `ReadAllText` / `WriteAllText` 等 |
 | ロギング | `ILogger` / `ILoggerFactory` | 構造化ロギング (詳細は [Logging](Reference-Logging)) |
 | ウィンドウナビゲーション | `IWindowNavigator` | Modal / Non-Modal ウィンドウ表示 (詳細は [WindowNavigator](Reference-WindowNavigator)) |
+| イベント集約 | `IEventAggregator` | Presenter 間の Pub/Sub。シングルトンとして既定登録 (詳細は [EventAggregator](Reference-EventAggregator)) |
 
 ---
 
@@ -54,24 +56,30 @@ public interface IMessageService
 
     // 確認 (戻り値は bool または列挙)
     bool ConfirmYesNo(string text, string caption = "");
+    bool ConfirmOkCancel(string text, string caption = "");
     ConfirmResult ConfirmYesNoCancel(string text, string caption = "");
-
-    // 非ブロッキング通知 (duration はミリ秒、type に既定値はない)
-    // 隅に積み上がるトースト。詳細は「トースト通知」リファレンスを参照。
-    void ShowToast(string text, ToastType type, int duration = 3000);
-    // 外観の個別指定 (位置=画面の隅・サイズ・フォント・表示時間)。既定値は ToastDefaults。
-    void ShowToast(string text, ToastType type, ToastOptions options);
 }
 ```
 
-> トーストの積み上げ挙動・`ToastOptions` / `ToastDefaults` / `AnchoredToast` の詳細は
+> **スレッド:** ワーカースレッド (`Task.Run` の中など) から呼んでも、ダイアログは UI スレッドで (開いている Form 経由の `Invoke` で) 表示され、アプリのウィンドウに対してモーダルになります。ワーカーは答えが返るまで待ちます。そのワーカーを UI スレッドで `Wait()` / `.Result` で待たないでください (開けないダイアログを待ち続けます。`await` する)。UI スレッド (メッセージループを回しているスレッド) からの呼び出しはそのスレッドで表示します。Form が 1 つも開いていないときは呼び出したスレッドで表示します。
+
+> **トーストは `IMessageService` ではなく `IToastService`** です。Presenter からは `Toasts` プロパティで
+> `Toasts.Show(text, type[, duration])` を呼びます (`duration` が null なら設定された既定値)。
+> ワーカースレッドから呼んでも UI スレッドで表示されます。1 回ごとの外観指定 (`ToastOptions`) や
+> 座標指定は View 用の `IWinFormsToastService` / `AnchoredToast` で行います。詳細は
 > [トースト通知](Reference-Toast-Notifications) を参照してください。
+
+> **見た目の差し替え:** ダイアログの見た目を決めるのは `IMessageDialogBackend` の 1 か所だけです。
+> 組み込みの `MessageService` (Presenter の `Messages`) と `AnchoredMessageBox` はどちらもこれを通ります。
+> 既定はネイティブ MessageBox を使う `NativeMessageDialogBackend` です。社内標準のダイアログにしたい場合は
+> 起動時に `mvp.Messages.UseDialogs(new MyDialogBackend())` を指定します。caption を省略したときのタイトルは
+> `mvp.Messages.DefaultCaption` (既定 `"System"`) です。
 
 > **位置 (Point) 指定の対話は Presenter の責務ではありません。** 画面座標を知っているのは
 > View だけなので、`IMessageService` には `Point` を取るメソッドを置きません。特定座標に
 > 出したい場合は **View 層ユーティリティ**を使います:
 > - `AnchoredMessageBox.ShowInfo/ShowWarning/ShowError/ConfirmYesNo(text, Point, caption)`
->   — ネイティブ MessageBox を指定座標に表示 (画面外なら自動で引き戻す)。
+>   — MessageBox を指定座標に表示 (画面外なら自動で引き戻す。見た目は `IMessageDialogBackend` に従う)。
 > - `AnchoredToast.Show(text, type, Point, options)` — 単一のトーストを指定座標に表示。
 >
 > いずれも `Application.OpenForms` には現れません。Presenter からは呼ばず、Form /
@@ -151,7 +159,7 @@ if (View.ConfirmDelete()) { ... }
 > **既定の選択は `Messages`**(コーナートースト/中央ダイアログ)です。トリガーがマウスでも
 > キーボードでもコードでも常に正しく、ほとんどのフィードバックはこれで足ります。アンカー付きは
 > 「この位置に出ることに意味がある」場合だけの選択肢です。実例は
-> `samples/WinformsMVP.Samples/AnchoredMessageDemo/` を参照してください。
+> [`samples/Kibinago.Samples/AnchoredMessageDemo/`](https://github.com/VoidAxon/winforms-mvp/tree/master/samples/Kibinago.Samples/AnchoredMessageDemo) を参照してください。
 
 `AnchoredToast` はマルチモニター対応です(`Screen.FromPoint` でアンカーのあるスクリーンにクランプ)。
 
@@ -159,7 +167,7 @@ if (View.ConfirmDelete()) { ... }
 
 ## `IDialogProvider` — システムダイアログ
 
-OpenFile / SaveFile / FolderBrowser 等のシステム標準ダイアログを抽象化します。
+OpenFile / SaveFile / FolderBrowser / Color のシステム標準ダイアログを抽象化します。
 戻り値は [`InteractionResult<T>`](#interactionresultt--失敗しうる操作のラッパー) で、ユーザー操作 (OK/Cancel) と失敗を明示的に分けて扱えます。
 
 ### 主な API
@@ -171,9 +179,10 @@ public interface IDialogProvider
     InteractionResult<string> ShowSaveFileDialog(SaveFileDialogOptions options = null);
     InteractionResult<string> ShowFolderBrowserDialog(FolderBrowserDialogOptions options = null);
     InteractionResult<Color>  ShowColorDialog(ColorDialogOptions options = null);
-    InteractionResult<Font>   ShowFontDialog(FontDialogOptions options = null);
 }
 ```
+
+> **フォント・印刷系のダイアログはラップしていません。** `FontDialog` / `PrintDialog` / `PageSetupDialog` / `PrintPreviewDialog` は Form のコードで直接使います (オーナーを指定でき、すべての機能が使えます)。Presenter が始める業務の流れ (帳票の書式を選ぶ、出荷票のプリンタを選ぶ等) は、**意味のある View メソッド** (`InteractionResult<ReportTypography> ChooseReportTypography(ReportTypography current)` のように、戻り値はアプリ自身のデータ型) か、アプリの印刷サービスとして表し、`Font` や `PrinterSettings` は Form / サービスの実装の中に閉じ込めます。
 
 ### 使用例
 
@@ -218,35 +227,134 @@ public class OpenFileDialogOptions
 }
 ```
 
+呼び出しごとに指定しなかったタイトル・フィルタ・エラーメッセージの既定値は、起動時に `mvp.Dialogs`
+(`OpenFileDialogTitle` / `SaveFileDialogTitle` / `DefaultFileFilter` / `FolderBrowserDescription` /
+`FileOpenErrorMessage` など。`DialogProviderOptions` として登録) で設定します。呼び出しごとの値 (例 `OpenFileDialogOptions.Title`) が優先されます。
+
 ---
 
-## `IFileService` — ファイル I/O
+## ファイル・データベース・HTTP
 
-`System.IO.File` の薄いラッパーで、Presenter から直接 `File.ReadAllText` を呼ばないためのものです。テスト時に in-memory モックに差し替えるのが目的です。
+フレームワークはファイル・データベース・HTTP のサービスを **提供しません** (MVP の規則が Presenter に禁じているのは UI だけで、これらは UI ではありません)。テストしやすく保つための推奨:
+
+- **業務の用途ごとのインターフェイスをコンストラクタで注入する** — `IOrderRepository`、`ICsvExporter`、`IPriceApiClient` のように、画面が必要とする操作だけを持つインターフェイス。`System.IO` / ADO.NET / EF / `HttpClient` はその実装の中に置きます。テストでは、そのインターフェイスのフェイクを渡します。
+- ファイルシステム全体を差し替えたい場合は [System.IO.Abstractions](https://github.com/TestableIO/System.IO.Abstractions) (`IFileSystem`) などのライブラリを使えます。
+- 小さなツールや既存コードの移行中に Presenter から `File.ReadAllText` を直接呼ぶのは禁止ではありません (検査するアナライザーもありません)。ただし `PresenterTestHost` が差し替えられるのは **フレームワークのサービスだけ** なので、直接呼んだ I/O はテストでも本物のディスク・DB・ネットワークに届きます。
 
 ```csharp
-public interface IFileService
+public interface ICsvExporter
 {
-    string ReadAllText(string path);
-    void WriteAllText(string path, string contents);
-    byte[] ReadAllBytes(string path);
-    void WriteAllBytes(string path, byte[] bytes);
-    bool Exists(string path);
-    void Delete(string path);
+    void Export(string path, IReadOnlyList<Order> orders);
+}
+
+public sealed class OrderListPresenter : WindowPresenterBase<IOrderListView>
+{
+    private readonly ICsvExporter _exporter;
+
+    public OrderListPresenter(ICsvExporter exporter) { _exporter = exporter; }
+
+    private void OnExport()
+    {
+        var target = Dialogs.ShowSaveFileDialog(new SaveFileDialogOptions { Filter = "CSV (*.csv)|*.csv" });
+        if (!target.IsOk) return;
+        _exporter.Export(target.Value, View.Orders);
+        Toasts.Show("出力しました", ToastType.Success);
+    }
+}
+```
+
+### `Files` (`IFileService`) からの移行
+
+1.0.0-preview.12 で `IFileService` / `Files` / `InMemoryFileService` を削除しました。`Files.WriteAllText(...)` を使っていた Presenter は、**その操作の用途を名前にしたインターフェイス** を 1 つ作ってコンストラクタで受け取ります。エンコーディングやフォルダ構成といったファイルの細部は実装側に移ります。
+
+```csharp
+// 移行前
+private void OnExportCsv()
+{
+    var path = Dialogs.ShowSaveFileDialog(new SaveFileDialogOptions { Filter = "CSV (*.csv)|*.csv" });
+    if (!path.IsOk) return;
+    try
+    {
+        Files.WriteAllText(path.Value, OrderCsv.Format(_rows), new UTF8Encoding(true));   // Excel 向けに BOM 付き
+    }
+    catch (IOException ex) { Messages.ShowError("保存できませんでした。" + ex.Message); return; }
+    Toasts.Show("保存しました", ToastType.Success);
 }
 ```
 
 ```csharp
-private void LoadFile(string path)
+// 移行後: 用途ごとのインターフェイス (Presenter と同じく WinForms に依存しない場所に置く)
+public interface IOrderCsvExporter
 {
-    if (!Files.Exists(path))
-    {
-        Messages.ShowWarning("File not found.", "Open File");
-        return;
-    }
+    /// <summary>書けなければ IOException / UnauthorizedAccessException。</summary>
+    void Export(string path, IReadOnlyList<OrderRow> rows);
+}
 
-    var content = Files.ReadAllText(path);
-    View.Content = content;
+// 実装 (アプリ側): ファイルの細部はここだけ
+public sealed class OrderCsvFileExporter : IOrderCsvExporter
+{
+    public void Export(string path, IReadOnlyList<OrderRow> rows)
+        => File.WriteAllText(path, OrderCsv.Format(rows), new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+}
+
+// Presenter: コンストラクタで受け取り、Files の代わりに呼ぶ
+public OrderListPresenter(IOrderService orders, IOrderCsvExporter csv) { _orders = orders; _csv = csv; }
+
+private void OnExportCsv()
+{
+    var path = Dialogs.ShowSaveFileDialog(new SaveFileDialogOptions { Filter = "CSV (*.csv)|*.csv" });
+    if (!path.IsOk) return;
+    try { _csv.Export(path.Value, _rows); }
+    catch (IOException ex) { Messages.ShowError("保存できませんでした。" + ex.Message); return; }
+    Toasts.Show("保存しました", ToastType.Success);
+}
+
+// 組み立て (Program.cs など)
+new OrderListPresenter(orders, new OrderCsvFileExporter()).Connect(mainForm);
+```
+
+テストの分担も変わります:
+
+- **Presenter のテスト** はインターフェイスのフェイクを渡し、「どの行をどのパスへ出力したか」「失敗したらエラーを表示したか」を確かめます (`fakes.Files.Failure = ...` の代わりにフェイクが例外を投げる)。
+- **実装のテスト** (BOM 付き UTF-8 になっているか、フォルダが作られるか) は一時フォルダに実際に書いて確かめます (`Path.GetTempPath()` の下に作り、テスト後に削除)。
+
+```csharp
+public sealed class FakeOrderCsvExporter : IOrderCsvExporter
+{
+    public Exception Failure;
+    public List<(string Path, List<OrderRow> Rows)> Exports = new List<(string, List<OrderRow>)>();
+    public void Export(string path, IReadOnlyList<OrderRow> rows)
+    {
+        if (Failure != null) throw Failure;
+        Exports.Add((path, rows.ToList()));
+    }
+}
+```
+
+バックグラウンド処理の中で書くもの (例: 画像の変換前後をフォルダに残す) も同じです: `IConversionCheckOutput.Write(folder, id, before, after)` のように、処理の意味で 1 メソッドにまとめます。
+
+### DI コンテナを使わない場合: `Services`
+
+`MvpApplication.Configure(services: reg => ...)` で登録した自前のサービスは、Presenter の `protected IServiceProvider Services` から取得できます (`Services.Resolve<ICsvExporter>()`)。`Navigator` が開く Presenter のように、コンストラクタ引数を渡す側がその依存を知らないときに使います。
+
+- 依存が見えるので、**まずコンストラクタ注入** を検討してください。
+- `Services` を使えるのは `OnViewAttached` / `RegisterViewActions` / `OnInitialize` 以降です。コンストラクタでフレームワークのサービスを使った Presenter はアタッチ時に拒否されます。
+- テストでは `PresenterTestHost.Start(provider, ...)` に渡したプロバイダから解決されるので、そこに登録したフェイクが使われます (グローバルな `ServiceLocator.Current` には触れません)。M.E.DI の `IPresenterFactory` で作った Presenter では、その Presenter のスコープから解決されます。
+
+### アーキテクチャテスト (任意)
+
+「Presenter は `System.Net.Http` や ADO.NET に依存しない」をチームの規則にしたい場合は、アプリのテストで [NetArchTest](https://github.com/BenMorris/NetArchTest) や [ArchUnitNET](https://github.com/TNG/ArchUnitNET) を使って確認できます (フレームワークには組み込みません。境界はアプリごとに違うためです)。
+
+```csharp
+[Fact]
+public void Presenters_DoNotTalkToTheNetworkOrTheDatabase()
+{
+    var result = Types.InAssembly(typeof(OrderListPresenter).Assembly)
+        .That().HaveNameEndingWith("Presenter")
+        .ShouldNot().HaveDependencyOnAny("System.Net.Http", "System.Data.SqlClient", "Microsoft.EntityFrameworkCore")
+        .GetResult();
+
+    Assert.True(result.IsSuccessful, string.Join(", ", result.FailingTypeNames ?? new List<string>()));
 }
 ```
 
@@ -254,7 +362,7 @@ private void LoadFile(string path)
 
 ## `ILogger` / `ILoggerFactory` — ロギング
 
-`Microsoft.Extensions.Logging` 互換の API を持つ自社抽象です。`net40` ホストでも動作するように BCL のみに依存しています。
+`Microsoft.Extensions.Logging` 互換の API を持つ自社抽象です。外部依存なしで `Kibinago.Core` に収めるため、BCL のみに依存しています。
 
 詳細は **[Logging](Reference-Logging)** を参照してください。ここでは Presenter からの呼び出し方だけ示します。
 
@@ -359,12 +467,14 @@ else
 | プロパティ | 型 | 用途 |
 |----------|----|----|
 | `Messages` | `IMessageService` | メッセージダイアログ |
+| `Toasts` | `IToastService` | トースト通知 |
 | `Dialogs` | `IDialogProvider` | システムダイアログ |
-| `Files` | `IFileService` | ファイル I/O |
 | `Logger` | `ILogger` | ロギング |
 | `Navigator` | `IWindowNavigator` | ウィンドウ表示 |
 
-業務固有のサービス (`IUserRepository`、`IOrderService` 等) は通常通り **コンストラクタ注入** で受け取ります。DI パターンの選び分けは [Dependency Injection](Reference-DependencyInjection) を参照。
+変更追跡には `TrackChanges(value)` (起動時の `mvp.ChangeTracking` 設定を反映した `ChangeTracker<T>` を作る) も使えます。詳細は [ChangeTracker](Reference-ChangeTracker)。
+
+業務固有のサービス (`IUserRepository`、`IOrderService` 等) は通常通り **コンストラクタ注入** で受け取ります (DI コンテナを使わない場合は `Services` から取得できます — [ファイル・データベース・HTTP](#ファイルデータベースhttp))。DI パターンの選び分けは [Dependency Injection](Reference-DependencyInjection) を参照。
 
 ---
 
@@ -376,8 +486,37 @@ else
 
 ```csharp
 // 設定不要 — ServiceLocator.Current は初回アクセス時に自動的に DefaultServiceProvider を生成する。
-// Messages / Dialogs / Files は標準実装、View マッピングは空、ロギングは NullLoggerFactory。
+// Messages / Toasts / Dialogs は標準実装、View マッピングは空、ロギングは NullLoggerFactory。
+// WinForms 系の組み込み (MessageService / トースト / DialogProvider / WindowNavigator / ViewMappingRegister) は
+// 実行時に Kibinago アセンブリの内部フックから登録される。Kibinago.Core だけを配置した場合
+// (Presenter 単体テストなど) は NullLoggerFactory・EventAggregator・組み込みの変更追跡エンジンのみ。
 ```
+
+### フレームワークをカスタマイズする (`MvpApplication.Configure`)
+
+フレームワークの調整 (ダイアログの見た目、トーストの既定値、変更追跡エンジン、ロギング、ディスパッチャーのミドルウェアなど) と業務サービスの登録は、起動時の 1 回の呼び出しにまとめます。
+
+```csharp
+MvpApplication.Configure(
+    framework: mvp =>
+    {
+        mvp.Messages.UseDialogs(new CompanyStyleDialogBackend());
+        mvp.Messages.DefaultCaption = "Contoso CRM";
+        mvp.Toasts.Duration = 4500;
+        mvp.Dialogs.DefaultFileFilter = "CSV (*.csv)|*.csv|All Files (*.*)|*.*";
+        mvp.Logging.Use(new DebugLoggerFactory());
+    },
+    services: reg =>
+    {
+        reg.RegisterInstance<IViewMappingRegister>(register);
+        BillingModule.Register(reg);
+    });
+```
+
+`mvp.` のグループは `Messages` / `Toasts` / `Dialogs` / `ChangeTracking` / `Events` / `Logging` / `Actions` です。
+優先順位は **`services:` で直接登録したサービス > `mvp.` での選択 > 組み込みの既定値**。直接登録したオプションオブジェクト
+(例 `ToastHostOptions`) は `mvp.` で組み立てたものを丸ごと置き換えます (値のマージはしません)。
+詳細は [HowTo: フレームワークをカスタマイズする](HowTo-Customize-Framework) を参照してください。
 
 ### View マッピングを上書きする
 
@@ -385,20 +524,27 @@ else
 var register = new ViewMappingRegister();
 register.RegisterFromAssembly(Assembly.GetExecutingAssembly());
 
-ServiceLocator.Configure(reg =>
+MvpApplication.Configure(services: reg =>
 {
     reg.RegisterInstance<IViewMappingRegister>(register);
-    reg.RegisterInstance<WinformsMVP.Logging.ILoggerFactory>(new DebugLoggerFactory());
+    reg.RegisterInstance<Kibinago.Logging.ILoggerFactory>(new DebugLoggerFactory());
 });
 ```
+
+`ServiceLocator.Configure(reg => ...)` は `framework:` ブロックを持たない低レベルの入口として引き続き使えます (組み込み登録の後に `reg` の登録が後勝ちで上書き)。
+
+> **破棄:** `DefaultServiceProvider` は `IDisposable` で、自分のファクトリが生成したシングルトン (例 `EventAggregator`、トーストサービス) を破棄します。`RegisterInstance` で渡したインスタンスは破棄しません。`ServiceLocator` は自分が組み立てたプロバイダ (遅延生成の既定、`Configure` / `MvpApplication.Configure` で作ったもの) を、置き換えや `Reset()` のときに破棄します。`ServiceLocator.Current` に代入したプロバイダは代入側の所有で、破棄されません。アプリ終了時の破棄は `MvpApplication.Run(mainForm)` (メインフォームが閉じたら `Shutdown()`) か `MvpApplication.Shutdown()` で行います。
 
 ### M.E.DI コンテナ統合
 
 ```csharp
-// AddWinformsMVP → BuildServiceProvider → UseWinformsMVP の順で設定する
-services.AddWinformsMVP(viewRegistry);
+// AddKibinago → BuildServiceProvider → UseKibinago の順で設定する
+services.AddKibinago(viewRegistry, mvp =>
+{
+    mvp.Toasts.Duration = 4500;   // MvpApplication.Configure の framework: と同じビルダー
+});
 var provider = services.BuildServiceProvider();
-provider.UseWinformsMVP();   // ServiceLocator.Current = provider
+provider.UseKibinago();   // ServiceLocator.Current = provider
 ```
 
 詳細は [Dependency Injection](Reference-DependencyInjection) を参照。
@@ -407,40 +553,35 @@ provider.UseWinformsMVP();   // ServiceLocator.Current = provider
 
 ## モックでのテスト
 
-> ⚠️ **各 `Mock*` サービス (`MockMessageService`、`MockDialogProvider`、`MockFileService`、`MockWindowNavigator`)・`MockServices` は、いずれもテストプロジェクト用のヘルパーで `WinformsMVP` パッケージには同梱されていません** (`tests/WinformsMVP.Samples.Tests/Mocks/`)。自分のテストプロジェクトにコピーして使ってください。Presenter にサービスを差し込むには `PresenterBase.SetServiceProvider` (internal — `InternalsVisibleTo` 経由) を使います。
+> **パッケージ:** フェイクと `PresenterTestHost` / `TestServices` は `Kibinago.Testing` パッケージ (`netstandard2.0`、`Kibinago.Core` のみに依存) にあります。テストプロジェクトから参照してください (`dotnet new kibinago-tests` は参照済み)。フェイクは任意で、自作のフェイクや Moq と混ぜて使えます。
 
-テスト用サービスを差し替えるには、`ServiceLocator.Configure(...)` でテスト用プロバイダを設定するか、`InternalsVisibleTo` を通じて `SetServiceProvider` を直接呼びます。
+テスト用サービスは `PresenterTestHost.Start` の第 1 引数で、その Presenter だけに渡します。グローバルな `ServiceLocator.Current` を差し替える必要はないので、テストを並列に実行できます。`TestServices.CreateFakes()` は下表のフェイクをすべて登録したプロバイダ (`fakes.Provider`) を返します。`TestServices.Create()` は無出力の `ILoggerFactory` (どの Presenter もアタッチ時に必要) だけを登録したプロバイダを返します (自作のフェイクだけで組むとき)。
 
 ```csharp
 [Fact]
 public void OnSave_ShowsSuccessMessage()
 {
-    // テスト用サービスプロバイダを用意する
-    var mockMessages = new MockMessageService();
-    var sp = new DefaultServiceProvider();
-    sp.RegisterInstance<IMessageService>(mockMessages);
-    // ... 他のサービスも必要に応じて登録
+    var fakes = TestServices.CreateFakes();         // フレームワークサービスのフェイクを登録済み
+    // 自前の実装に差し替えるなら Start の前に: fakes.Provider.RegisterInstance<IToastService>(myToasts);
 
-    var presenter = new MyPresenter();
-    ((IServiceProviderAware)presenter).SetServiceProvider(sp);   // InternalsVisibleTo が必要
-
-    presenter.AttachView(mockView);
-    presenter.Initialize();
+    PresenterTestHost.Start(fakes.Provider, new MyPresenter(), mockView);   // アタッチ + 実際の初期化
     mockView.Binder.Dispatch(StandardActions.Save);
 
-    Assert.True(mockMessages.InfoMessageShown);
-    Assert.True(mockMessages.HasCall(MessageType.Info, "Saved"));
+    Assert.Contains(fakes.Messages.Calls, m => m.Kind == MessageKind.Info && m.Text.Contains("Saved"));
 }
 ```
 
-主な検証フラグ:
+主なフェイク:
 
-| サービスのモック | 検証用プロパティ |
-|---------------|--------------|
-| `MockMessageService` | `InfoMessageShown` / `WarningMessageShown` / `ErrorMessageShown` / `ConfirmDialogShown` / `Calls` / `GetLastCall().Message` / `HasCall(type, contains)` / `ConfirmYesNoResult` (= 戻り値設定) |
-| `MockDialogProvider` | `OpenFileDialogResult` / `SaveFileDialogResult` / `FolderBrowserDialogResult` / `PrintPreviewDialogResult` (= 戻り値設定。`string` は空/null で `Cancel`) |
-| `MockFileService` | `AddFile(path, contents)` (= 事前投入) / `Exists` / `ReadAllText` / `WriteAllText` / `Clear()` |
-| `MockWindowNavigator` | `ShowModalCalls` / `LastPresenter` / `LastParameters` / `ShowModalBoolResult` (= 戻り値設定) / `ShowModalInteractionResult` |
+| `FakeServices` のプロパティ | 型 | 主なメンバー |
+|---------------|------|--------------|
+| `Messages` | `FakeMessageService` | `Calls` (`Kind` / `Text` / `Caption` / `IsConfirmation`)、答えの用意: `EnqueueYesNo` / `EnqueueOkCancel` / `EnqueueYesNoCancel` → `YesNoHandler` / `OkCancelHandler` / `YesNoCancelHandler` → `AnswerUnscripted(yes)`、`ClearCalls()` / `ResetScripts()` |
+| `Toasts` | `FakeToastService` | `Calls` (`Text` / `Type` / `Duration`)、`ClearCalls()` |
+| `Dialogs` | `FakeDialogProvider` | `EnqueueOpenFile` / `EnqueueOpenMultipleFiles` / `EnqueueSaveFile` / `EnqueueFolderBrowser` / `EnqueueColor`、`OpenFileHandler` 等 (オプションを受け取る関数)、`CancelUnscripted()`、`Calls` (`Kind` / `Options`) |
+| `Navigator` | `FakeWindowNavigator` | モーダル: `RespondTo<TPresenter, TResult>(r => ...)` / `RespondTo<TPresenter>(...)`、`LastModalParameters<T>()`、`CancelUnscripted()`。非モーダル: `Windows` (`FakeWindow.CloseWithResult(value)` / `Close()` / `CloseWithError(...)`)。`Calls` |
+| `Logs` | `RecordingLoggerFactory` | `Entries` (`Category` / `Level` / `Exception` / `Message` / `Template` / `Args`)、`Clear()` |
+
+答えを用意していない確認ダイアログ・ファイルダイアログ・モーダルウィンドウは `UnscriptedInteractionException` になります (想定外の問い合わせが黙って片方の分岐に進まないように)。フェイクのサービスメソッドは `virtual` なので、1 操作だけ上書きした派生クラスも作れます。
 
 詳しいテストパターンは [HowTo: Presenter をテストする](HowTo-Test-A-Presenter) を参照してください。
 
@@ -453,5 +594,7 @@ public void OnSave_ShowsSuccessMessage()
 - [Logging](Reference-Logging) — `ILogger` の詳細
 - [WindowNavigator](Reference-WindowNavigator) — `IWindowNavigator` の詳細
 - [Dependency Injection](Reference-DependencyInjection) — DI 連携・モジュール化された構成
+- [HowTo: フレームワークをカスタマイズする](HowTo-Customize-Framework) — `mvp.` で差し替えられるものの一覧
+- [トースト通知](Reference-Toast-Notifications) — `IToastService` / `IWinFormsToastService` / `AnchoredToast`
 - [HowTo: Presenter をテストする](HowTo-Test-A-Presenter) — Mock サービスの使い方
 - [HowTo: エラー処理戦略](HowTo-Handle-Errors) — `IMessageService` と `InteractionResult<T>` の組み合わせ

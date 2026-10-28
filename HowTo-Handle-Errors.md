@@ -10,7 +10,7 @@
 - [4 つのレイヤー](#4-つのレイヤー)
 - [レイヤー 1: `IMessageService` でのユーザー通知](#レイヤー-1-imessageservice-でのユーザー通知)
 - [レイヤー 2: `InteractionResult<T>` で失敗を畳む](#レイヤー-2-interactionresultt-で失敗を畳む)
-- [レイヤー 3: `DialogDefaults` でメッセージを集約](#レイヤー-3-dialogdefaults-でメッセージを集約)
+- [レイヤー 3: 起動時の設定でメッセージを集約](#レイヤー-3-起動時の設定でメッセージを集約)
 - [レイヤー 4: グローバル例外ハンドラ](#レイヤー-4-グローバル例外ハンドラ)
 - [シナリオ別レシピ](#シナリオ別レシピ)
   - [バリデーションエラー](#バリデーションエラー)
@@ -28,7 +28,7 @@
 |---------|------|--------|
 | 1. ユーザー通知 | エラーを画面に表示 | `IMessageService` |
 | 2. 操作の戻り値 | 成功・キャンセル・失敗を畳んで返す | `InteractionResult<T>` |
-| 3. メッセージの集約 | 共通エラー文言を 1 箇所で管理 | `DialogDefaults` |
+| 3. メッセージの集約 | 共通エラー文言を 1 箇所で管理 | `mvp.Dialogs` / `mvp.Messages` (起動時の設定) |
 | 4. 最終防衛線 | 想定外の未捕捉例外を拾う | `Application.ThreadException` 等 |
 
 ---
@@ -90,7 +90,7 @@ private void OnDelete()
 | `Messages.ShowError(text, caption)` | エラー (フロー停止) |
 | `Messages.ConfirmYesNo(text, caption)` | Yes/No 確認 (戻り値 `bool`) |
 | `Messages.ConfirmYesNoCancel(text, caption)` | Yes/No/Cancel (戻り値 `ConfirmResult`) |
-| `Messages.ShowToast(text, type, duration)` | 非ブロッキング通知 (実装が対応する場合) |
+| `Toasts.Show(text, type[, duration])` | 非ブロッキング通知 (`IToastService`。[トースト通知](Reference-Toast-Notifications) 参照) |
 
 詳細は [Platform Services#imessageservice](Reference-Platform-Services#imessageservice--メッセージダイアログ)。
 
@@ -167,17 +167,24 @@ private void OnEditCustomer(int id)
 
 ---
 
-## レイヤー 3: `DialogDefaults` でメッセージを集約
+## レイヤー 3: 起動時の設定でメッセージを集約
 
-共通のエラーメッセージを `DialogDefaults` でアプリ起動時に設定すると、全画面で統一感が出ます。
+共通のエラーメッセージやダイアログのタイトルを起動時の設定 (`mvp.Dialogs` / `mvp.Messages`) で一度だけ指定すると、全画面で統一感が出ます。
 
 ```csharp
 // Program.cs
-DialogDefaults.FileOpenErrorMessage    = "ファイルを開くに失敗しました";
-DialogDefaults.FileSaveErrorMessage    = "ファイルの保存に失敗しました";
-DialogDefaults.FolderSelectErrorMessage = "フォルダの選択に失敗しました";
-DialogDefaults.DefaultMessageCaption    = "エラー";
+MvpApplication.Configure(framework: mvp =>
+{
+    mvp.Dialogs.FileOpenErrorMessage     = "ファイルを開くのに失敗しました";
+    mvp.Dialogs.FileSaveErrorMessage     = "ファイルの保存に失敗しました";
+    mvp.Dialogs.FolderSelectErrorMessage = "フォルダの選択に失敗しました";
+    mvp.Messages.DefaultCaption          = "エラー";   // caption を省略したときのタイトル
+});
 ```
+
+M.E.DI を使う場合は `services.AddKibinago(viewRegistry, mvp => { ... })` に同じ設定を書きます。
+ダイアログの見た目そのものを社内標準にしたい場合は `mvp.Messages.UseDialogs(...)` で `IMessageDialogBackend` を差し替えます。
+詳細は [HowTo: フレームワークをカスタマイズする](HowTo-Customize-Framework) を参照してください。
 
 ### メリット
 
@@ -190,6 +197,8 @@ DialogDefaults.DefaultMessageCaption    = "エラー";
 ## レイヤー 4: グローバル例外ハンドラ
 
 未捕捉例外をアプリ全体で拾う最後の防衛線。**本番アプリでは推奨**、開発中は無効化して例外を即座に確認するのもアリ。
+
+**ViewAction のハンドラで捕捉されなかった例外もここに届きます。** フレームワークは例外をログに出してアクションを再び有効にしたあと、通常の WinForms のイベントハンドラと同じように外へ伝えます (同期部分はそのまま、`await` の後の例外は UI スレッドに投げ直し)。以前のように黙って握りつぶすことはないので、このハンドラを設定しておけば「ボタンを押しても何も起きない」ことはありません。想定内のエラー (DB 接続失敗など) はハンドラの中で `try`/`catch` して `Messages` で伝え、ここは想定外のエラーの受け皿にします。
 
 ### `Program.cs` での設定
 
@@ -220,7 +229,7 @@ internal static class Program
     private static void HandleUnhandledException(Exception ex)
     {
         // 例外をログに記録
-        ServiceLocator.Current.Resolve<WinformsMVP.Logging.ILoggerFactory>()
+        ServiceLocator.Current.Resolve<Kibinago.Logging.ILoggerFactory>()
             .CreateLogger("UnhandledException")
             .LogCritical(ex, "Unhandled exception");
 
@@ -277,16 +286,17 @@ private void OnSave()
 
 ### DB/ネットワーク操作
 
-エラーの種類別に分岐し、ユーザーに具体的な対処法を伝える。
+エラーの種類別に分岐し、ユーザーに具体的な対処法を伝える。ハンドラは `async Task` で書き、`Dispatcher.Register` の非同期オーバーロードに渡す (`async void` にしない)。
 
 ```csharp
-private async void OnRefreshData()
+// Dispatcher.Register(DataActions.Refresh, OnRefreshDataAsync);
+private async Task OnRefreshDataAsync(CancellationToken ct)
 {
     View.ShowLoadingIndicator(true);
 
     try
     {
-        var data = await _repository.GetDataAsync();
+        var data = await _repository.GetDataAsync(ct);
         View.Data = data;
     }
     catch (TimeoutException)
@@ -296,6 +306,10 @@ private async void OnRefreshData()
     catch (UnauthorizedAccessException)
     {
         Messages.ShowError("You don't have permission to access this data.", "Access Denied");
+    }
+    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+    {
+        throw;   // ウィンドウが閉じられた: ディスパッチャが黙って処理する (エラー表示しない)
     }
     catch (Exception ex)
     {
@@ -314,6 +328,7 @@ private async void OnRefreshData()
 - 具体的な例外を **先に** catch (`UnauthorizedAccessException` → `Exception`)
 - `finally` で UI 状態を必ず戻す (Loading インジケータ等)
 - ロギングで詳細を残す (ユーザーに見せるメッセージとは別)
+- ハンドラ内で捕まえなかった例外 (`await` の後のものも含む) は Dispatcher がログに出してアクションを再有効化するだけで、ユーザーには表示されない。ウィンドウを閉じたことによるキャンセル (`ct` = `Lifetime`) は静かに処理される
 
 ### ファイル操作
 
@@ -356,7 +371,7 @@ private void OnExport()
 ループ内のエラーは catch して継続、最後にサマリを表示。
 
 ```csharp
-private async void OnProcessBatch()
+private async Task OnProcessBatchAsync()
 {
     if (View.SelectedItems.Count == 0)
     {

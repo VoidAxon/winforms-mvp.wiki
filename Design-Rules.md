@@ -56,6 +56,8 @@ IUserEditorView ⟷ UserEditorService      // Service ではない
 
 **Why**: 命名で対応関係が明確になり、F12 ナビと結果のフィルタリングが楽になる。
 
+複数の Presenter の共通部分をまとめた `abstract` な基底クラスは対象外 (フレームワーク自身の基底クラスと同じく `XxxPresenterBase` と名付けてよい)。
+
 ---
 
 ## Rule 3: 責務分離
@@ -125,6 +127,38 @@ private void OnSave()
 
 **Why**: テスト時に WinForms 環境が不要になる。View 差し替え (他 UI フレームワークへの移植) も理論上可能になる。
 
+### View のイベント: 自前の EventArgs も WinForms の EventArgs も要らない
+
+コントロールのイベント (`DataGridViewCellEventArgs` など) をそのまま View インターフェイスに出すと、WinForms 型が Presenter に流れ込みます (アナライザー MVP004 が警告)。かといって、イベントごとに EventArgs クラスを書く必要もありません。次の 3 つで足ります:
+
+| 何を伝えるか | イベントの型 | 例 |
+|---|---|---|
+| 起きたことだけ (値は Presenter が View から読む) | `EventHandler` | `event EventHandler SelectionChanged;` |
+| 値を一緒に送る | `EventHandler<業務型>` (`T` は EventArgs でなくてよい) | `event EventHandler<int> RecordActivated;` |
+| 2〜3 個の関連する値 | `EventHandler<(型 名前, 型 名前)>` (タプル) | `event EventHandler<(int RecordId, string Column)> CellActivated;` |
+| 変更前と変更後の値 (変わった後に比べる・元に戻す) | `EventHandler<ValueChangedEventArgs<T>>` | `event EventHandler<ValueChangedEventArgs<int>> QuantityChanged;` |
+| 変わる前に Presenter が止める (キャンセル可) | `EventHandler<ValueChangingEventArgs<T>>` (`OldValue` / `NewValue` / `Cancel`) | `event EventHandler<ValueChangingEventArgs<int>> SelectedRecordChanging;` |
+| 値なしで止めるだけ | `EventHandler<CancelEventArgs>` (`System.ComponentModel`。WinForms 型ではない) | |
+
+```csharp
+// Form: コントロールの値を業務の値に変えてから上げる
+private void dgvRecords_CellDoubleClick(object sender, DataGridViewCellEventArgs e)
+{
+    if (e.RowIndex >= 0) RecordActivated?.Invoke(this, (int)dgvRecords.Rows[e.RowIndex].Tag);
+}
+
+// Presenter
+SubscribeViewEvent<int>(h => View.RecordActivated += h, h => View.RecordActivated -= h, id => OpenRecord(id));
+SubscribeViewEvent<ValueChangedEventArgs<int>>(h => View.QuantityChanged += h, h => View.QuantityChanged -= h,
+    e => { if (e.NewValue > stock) View.Quantity = e.OldValue; });
+
+// 未保存の編集があるうちは、一覧の選択を動かさない (Form は Cancel を見てから行を移す)
+SubscribeViewEvent<ValueChangingEventArgs<int>>(h => View.SelectedRecordChanging += h, h => View.SelectedRecordChanging -= h,
+    e => { if (_tracker.IsChanged) e.Cancel = !Messages.ConfirmYesNo("保存されていない変更があります。移動しますか？"); });
+```
+
+`ValueChangedEventArgs<T>` / `ValueChangingEventArgs<T>` は `Kibinago.Events` (Core) にあります。`ValueChanged` は変わった後 (元に戻すと画面が一瞬変わる)、`ValueChanging` は変わる前に止められます。
+
 ---
 
 ## Rule 5: イベントハンドラの `OnXxx` 命名
@@ -135,12 +169,12 @@ private void OnSave()
 // ✅ Good
 protected override void OnViewAttached()
 {
-    View.SelectionChanged += OnSelectionChanged;
-    View.DataChanged      += OnDataChanged;
+    SubscribeViewEvent(h => View.SelectionChanged += h, h => View.SelectionChanged -= h, OnSelectionChanged);
+    SubscribeViewEvent(h => View.DataChanged += h, h => View.DataChanged -= h, OnDataChanged);
 }
 
-private void OnSelectionChanged(object sender, EventArgs e) { ... }
-private void OnDataChanged(object sender, EventArgs e) { ... }
+private void OnSelectionChanged() { ... }
+private void OnDataChanged() { ... }
 
 // ❌ Bad — 何のメソッドか不明
 private void HandleSelection(...) { ... }
@@ -256,11 +290,13 @@ public class MyForm : Form, IMyView
         set => _nameTextBox.Text = value;
     }
 
-    public ViewActionBinder ActionBinder { get; private set; }
+    public IViewActionBinder ActionBinder { get; } = new ViewActionBinder();
 }
 ```
 
 **Why**: 内部コントロールが `public` だと、Form の外から `myForm.SaveButton.PerformClick()` のような操作が可能になり、MVP の責務境界が崩れる。
+
+アナライザー **MVP008** は、Form / UserControl (WinForms のコントロール) の public メソッドがビューインターフェイスにないと警告します。テスト用の偽 View (コントロールではない普通のクラス) は対象外なので、`RaiseInputChanged()` や `Select(id)` のような操作用ヘルパーを public で持てます。
 
 ---
 
@@ -281,7 +317,7 @@ public class ParentPresenter
 }
 
 // ✅ Good — 子 View には触れず、子 Presenter にコマンドを送る。
-// 性質で選ぶ: 一回的コマンド → 直接、共有・観測される状態 → 共有 Store/Model。
+// 性質で選ぶ: 一回的コマンド → 直接、共有・観測される状態 → 共有状態オブジェクト/Model。
 public class ChildPresenter : ControlPresenterBase<IChildView>
 {
     // 既定形: internal メソッド。同一アセンブリの親からのみ呼べ、公開面を広げない。
@@ -308,7 +344,7 @@ public class ParentPresenter
 
 **Why**: 各 View の状態は対応する Presenter が排他的に管理する。他の Presenter が子 View を直接触ると整合性管理が困難。
 
-**まず共有 Model / イベントを検討し、直接命令は本物の一回的コマンドに限る窄い例外**として扱います。その直接命令を出す形式は **`internal` メソッドを軽い既定** とします — 同一アセンブリ・親が具象の子を所有する通常ケースでは、これで十分かつ公開面を広げません。差し替えやテストで親を mock したい「縫い目」が要るときだけ **コマンドインターフェイス** へ引き上げます (`IChildCommands` を mock すれば親を単体テストできる)。**接口は必須ではなく、その縫い目が要るときの選択肢**です。いずれの形式でも子の handler / helper は `private` のまま ([Rule 16](#rule-16-presenter-メソッドの可視性))。なお『その操作に第三の Presenter が関心を持つ』『子の状態を問い合わせたい』なら、それはもう一回的コマンドではなく**共有・観測される状態**です — 直接命令ではなく共有 Model / Store に載せます (**性質で選ぶ: 状態 → Store、一回的コマンド → 直接**)。
+**まず共有 Model / イベントを検討し、直接命令は本物の一回的コマンドに限る窄い例外**として扱います。その直接命令を出す形式は **`internal` メソッドを軽い既定** とします — 同一アセンブリ・親が具象の子を所有する通常ケースでは、これで十分かつ公開面を広げません。差し替えやテストで親を mock したい「縫い目」が要るときだけ **コマンドインターフェイス** へ引き上げます (`IChildCommands` を mock すれば親を単体テストできる)。**接口は必須ではなく、その縫い目が要るときの選択肢**です。いずれの形式でも子の handler / helper は `private` のまま ([Rule 16](#rule-16-presenter-メソッドの可視性))。なお『その操作に第三の Presenter が関心を持つ』『子の状態を問い合わせたい』なら、それはもう一回的コマンドではなく**共有・観測される状態**です — 直接命令ではなく共有 Model / 共有状態オブジェクトに載せます (**性質で選ぶ: 状態 → 共有状態オブジェクト、一回的コマンド → 直接**)。
 
 > **方向の非対称性**: 「親 → 子」はコマンド (既定 `internal` メソッド) でよいが、「子 → 親」は直接呼び出し禁止 — 所有関係が逆転し循環するため。子から親への通知はイベントか `IEventAggregator` を使う。**下りはコマンド、上りはイベント**。直接命令か EventAggregator かの選び分け (所有関係の有無で決める) は [HowTo: Presenter 間の通信方法](HowTo-Communicate-Between-Presenters) を参照。
 
@@ -433,7 +469,7 @@ View.DisplayOrders(orders);
 
 ## Rule 16: Presenter メソッドの可視性
 
-> **Presenter を、外部から命令的に突けるサービスにしない。公開面の既定はコンストラクタ・`Initialize`・`Dispose` のみ。ViewAction の handler / helper は必ず `private`。**
+> **Presenter を、外部から命令的に突けるサービスにしない。公開面の既定はコンストラクタ・`Dispose` のみ (`AttachView` / `Initialize` は明示的インターフェイス実装で、`WindowNavigator` / `Connect` / テストの `PresenterTestHost` が呼ぶ)。ViewAction の handler / helper は必ず `private`。**
 
 「公開メンバーの白名単」ではなく **1 つの不変量** (*Presenter のユースケース行動は正当な通路 = ViewAction + ライフサイクル (構築 / `Initialize` / `Dispose`) からのみ駆動される*) で、**入站と出站で非対称に**適用します:
 
@@ -459,7 +495,7 @@ View.DisplayOrders(orders);
 |------------|------|
 | ウィンドウの結果 (上向き・単発) | 基底 `RequestClose(result, status)` を呼ぶ (インターフェイス実装不要。フレームワークが `InteractionResult<TResult>` に変換して呼び出し元へ返す) |
 | 親子間の連携 (親 → 子) | 親が子 Presenter にコマンドを送る (既定 `internal` メソッド、縫い目が要るときコマンドインターフェイス。[Rule 10](#rule-10-view-にアクセスするのは-presenter-だけ) 参照) |
-| 共有・観測されるステート | Service / Store に持たせて、その変更通知イベントを発行 |
+| 共有・観測されるステート | Service / 共有状態オブジェクトに持たせて、その変更通知イベントを発行 |
 | モジュール横断 | `IEventAggregator.Publish` |
 
 ```csharp
@@ -486,7 +522,7 @@ public class GoodPresenter : WindowPresenterBase<IMyView>
 ## 自動検証 (Roslyn Analyzer)
 
 これらのルールの **一部は、すでに Roslyn Analyzer によってコンパイル時に自動検証されています**。
-アナライザは `WinformsMVP` パッケージに同梱されており (`analyzers/dotnet/cs`)、メインパッケージを参照するだけで消費側のビルドでも自動的に走ります — 別途インストールは不要です。
+アナライザは `Kibinago.Core` パッケージに同梱されており (`analyzers/dotnet/cs`)、`Kibinago` (Core に依存) を参照するだけで推移的に有効になり、消費側のビルドでも自動的に走ります — 別途インストールは不要です。
 
 | 診断 ID | タイトル | 対応ルール |
 |---------|---------|----------|
@@ -498,10 +534,18 @@ public class GoodPresenter : WindowPresenterBase<IMyView>
 | `MVP007` | View は具象 Form ではなくインターフェイス越しに扱う | [Rule 8](#rule-8-view-にはインターフェイス越しにのみアクセス) |
 | `MVP008` | 公開 View メソッドはインターフェイスに定義する | [Rule 9](#rule-9-view-メソッドの可視性) |
 | `MVP013` | インターフェイスメソッド名に UI コントロール型を入れない | [Rule 14](#rule-14-インターフェイスに-ui-コントロール名を入れない) |
+| `MVP014` | Presenter のコードで WinForms 型を参照しない (`MessageBox.Show`、`DialogResult`、`(Form)View`、`typeof(Form)` など) | [Rule 4](#rule-4-view-インターフェイスと-presenter-に-ui-型を入れない) |
+| `MVP016` | Presenter に public イベントを宣言しない | [Rule 17](#rule-17-presenter-イベントの可視性) |
+| `MVP017` | `IEventAggregator.Subscribe` の戻り値 (購読トークン) を捨てない | [EventAggregator — 購読の生存期間](Reference-EventAggregator#購読の生存期間) |
+| `MVP018` | フィールド / プロパティに入れた `Debouncer` / `Throttler` を破棄する (`.DisposeWith(Disposables)` など) | [レート制限 — ライフサイクルと破棄](Reference-RateLimiting#ライフサイクルと破棄) |
+
+> Presenter / View インターフェイスの判定は名前ではなく型で行います: Presenter は `Kibinago.Presenters.PresenterBase<T>` の派生クラス、View インターフェイスは `Kibinago.Views.IViewBase` の派生インターフェイス、UI 型は `System.Windows.Forms` 名前空間の型 (およびその派生) です。
 
 > 既定の重大度はすべて **Warning** です (フレームワークをインストールしただけでビルドが壊れないように)。チームで厳格化したい場合は `.editorconfig` で個別に `error` へ引き上げられます。
 
-それ以外のルール (Rule 5・6・10〜12・15〜17) はアナライザ化されていないため、引き続き **コードレビューのチェックリスト** として使ってください。
+> **最小コンパイラ要件**: アナライザは Microsoft.CodeAnalysis 4.3 でビルドされているため、**Visual Studio 2022 17.3 以降 / .NET SDK 6.0.400 以降** のコンパイラが必要です。それより古いコンパイラではアナライザが (警告 CS8032 程度で) **黙ってスキップ** され、ルール違反は検出されません。
+
+それ以外のルール (Rule 5・6・10〜12・15・16) はアナライザ化されていないため、引き続き **コードレビューのチェックリスト** として使ってください。
 
 ---
 
@@ -519,7 +563,7 @@ public class GoodPresenter : WindowPresenterBase<IMyView>
 ### Form (View 実装)
 - [ ] `XxxForm` または `XxxControl` という命名 (Rule 1)
 - [ ] 内部コントロールは `private` (Rule 9)
-- [ ] Presenter の業務メソッドを呼ばない (Rule 6) ※ 参照保持・AttachView/Initialize/Dispose 等のライフサイクル呼び出しは可
+- [ ] Presenter の業務メソッドを呼ばない (Rule 6) ※ 参照保持・Connect/Dispose 等のライフサイクル呼び出しは可
 - [ ] `InitializeActionBindings()` は UI バインドだけ (業務ロジック禁止)
 
 ### Presenter
@@ -530,6 +574,7 @@ public class GoodPresenter : WindowPresenterBase<IMyView>
 - [ ] メソッドは `void` (Rule 7)
 - [ ] View には `IXxxView` 越しにアクセス (Rule 8)
 - [ ] 公開メンバーはコンストラクタのみ (Rule 16・17)
+- [ ] ファイル・DB・HTTP は用途ごとのインターフェイス (`IOrderRepository`、`ICsvExporter` 等) をコンストラクタで受け取る — `File.*` / `HttpClient` を直接呼ぶと `PresenterTestHost` では差し替えられない ([Platform Services](Reference-Platform-Services#ファイルデータベースhttp))。DI コンテナなしなら `Services.Resolve<T>()` (`OnInitialize` 以降)
 
 ### モデル / データ
 - [ ] 状態は Presenter の Model フィールドに、UI ではなく Model が Single Source of Truth (Rule 13)

@@ -2,6 +2,7 @@ WinForms アプリケーションのための **Model-View-Presenter** フレー
 
 > **このフレームワークが初めての方は、まず [はじめに (Getting Started)](Getting-Started) からどうぞ。**
 > 5 分で動くサンプルを作りながら、フレームワークの全体像を掴めます。
+> 新しいアプリを作るなら [テンプレート (`dotnet new kibinago`)](HowTo-Use-Templates) から始めるのが推奨です。
 
 ---
 
@@ -33,7 +34,7 @@ WinForms アプリケーションのための **Model-View-Presenter** フレー
 
 - [MVP パターンとは](Concept-MVP-Pattern) — MVC との違い、Supervising Controller パターン
 - [アーキテクチャ概観](Concept-Architecture-Overview) — フレームワーク全体図、コンポーネントの関係
-- [ウィンドウクローズモデル](Concept-Window-Closing-Model) — Push / Pull 二方向の設計思想
+- [ウィンドウクローズモデル](Concept-Window-Closing-Model) — 1 つのゲート (`CanClose`) と 2 つの起点 (X / `RequestClose`)、表示前のキャンセル
 - [Presenter の責務と肥大化の防止](Concept-Presenter-Responsibilities) — 痩せた監督、Fat Presenter の防ぎ方
 
 ---
@@ -46,13 +47,13 @@ WinForms アプリケーションのための **Model-View-Presenter** フレー
 - [ViewAction システム](Reference-ViewAction-System) — Dispatcher / Binder / Middleware の完全リファレンス
 - [WindowNavigator](Reference-WindowNavigator) — Modal / 非 Modal、Fluent API、`RequestClose` による結果返却
 - [ViewMappingRegister](Reference-ViewMappingRegister) — View 自動登録、Factory パターン
-- [Platform Services](Reference-Platform-Services) — `IMessageService` / `IDialogProvider` / `IFileService`
-- [トースト通知](Reference-Toast-Notifications) — 隅に積み上がるトースト、`ToastOptions` / `ToastDefaults`、`AnchoredToast`
+- [Platform Services](Reference-Platform-Services) — `IMessageService` / `IToastService` / `IDialogProvider`、ファイル・DB・HTTP の扱い
+- [トースト通知](Reference-Toast-Notifications) — 隅に積み上がるトースト、`IToastService` / `IWinFormsToastService`、`ToastOptions` / `mvp.Toasts`、`AnchoredToast`
 - [Data Binding 拡張メソッド](Reference-Data-Binding) — View 側で UI コントロールをモデルに紐付ける拡張メソッド群
-- [Logging](Reference-Logging) — 自社抽象、`net40` 対応、M.E.L. 連携
-- [ChangeTracker](Reference-ChangeTracker) — 編集/キャンセル、深いコピー、フック差し込み
+- [Logging](Reference-Logging) — 自社抽象 (外部依存ゼロ)、M.E.L. 連携
+- [ChangeTracker](Reference-ChangeTracker) — 編集/キャンセル、深いコピー、`TrackChanges` とエンジン/型別ポリシーの差し込み
 - [レート制限 (Debounce / Throttle)](Reference-RateLimiting) — 高頻度イベントの間引き、UI 非依存、`Flush` / 確定的破棄
-- [EventAggregator](Reference-EventAggregator) — 弱参照 pub/sub、UI スレッド自動マーシャリング
+- [EventAggregator](Reference-EventAggregator) — トークンで生存期間を管理する pub/sub、UI スレッド自動マーシャリング
 - [Dependency Injection](Reference-DependencyInjection) — 3 つの DI パターン、複数プロジェクト構成
 
 ---
@@ -61,14 +62,19 @@ WinForms アプリケーションのための **Model-View-Presenter** フレー
 
 特定の課題に対する、目的別レシピです。
 
+- [テンプレートを使う](HowTo-Use-Templates) — `dotnet new` でアプリ・ウィンドウ・UserControl・テストを生成 (新規アプリの推奨スタート)
 - [Presenter 間の通信方法](HowTo-Communicate-Between-Presenters) — 4 つの選択肢と使い分け
-- [フォーム入力を検証する](HowTo-Validate-Form-Input) — フィールド/クロスフィールド/パターン検証
+- [フォーム入力を検証する](HowTo-Validate-Form-Input) — DataAnnotations + Presenter ルールの検証と `ErrorProviderDisplay` によるエラー表示
+- [入力項目の多い編集画面を作る](HowTo-Build-Large-Edit-Screen) — Supervising Controller (入力モデルへのバインド) で View インターフェイスを小さく保つ
 - [非同期処理を扱う](HowTo-Handle-Async-Operations) — async/await、`IProgress<T>`、キャンセル
+- [処理中を示す](HowTo-Show-Busy) — `ShowBusy()`: 待ちカーソル・ウィンドウの入力ブロック・オーバーレイ (差し替え可能)
 - [マスター/詳細パターンを実装する](HowTo-Implement-Master-Detail) — 親子データの連動
+- [グリッドで明細を直接編集する](HowTo-Implement-Editable-Grid) — セルの確定・拒否・書き換え、行の検証、保存のタイミング
 - [Presenter をテストする](HowTo-Test-A-Presenter) — モック、テストパターン
 - [Presenter の購読ライフサイクルを管理する](HowTo-Manage-Presenter-Subscriptions) — `Disposables` バッグ、`DisposeWith`、自動解放
 - [従来の WinForms から移行する](HowTo-Migrate-From-Legacy-WinForms) — 段階的なリファクタリング
 - [エラー処理戦略](HowTo-Handle-Errors) — `IMessageService` / `InteractionResult<T>` / グローバルハンドラ
+- [フレームワークをカスタマイズする](HowTo-Customize-Framework) — 起動時の 1 回の呼び出し (`MvpApplication.Configure` / `AddKibinago`) でダイアログ・トースト・変更追跡などを設定
 - [リリースする](HowTo-Release) — タグ駆動で GitHub Packages へ発行 + GitHub Release 作成
 
 ---
@@ -90,8 +96,8 @@ WinForms アプリケーションのための **Model-View-Presenter** フレー
 ## 外部リンク
 
 - [GitHub リポジトリ](https://github.com/VoidAxon/winforms-mvp) — ソースコード
-- [サンプルコード](https://github.com/VoidAxon/winforms-mvp/tree/master/samples/WinformsMVP.Samples) — 全サンプル
-- [テストプロジェクト](https://github.com/VoidAxon/winforms-mvp/tree/master/tests/WinformsMVP.Samples.Tests) — xUnit テスト
+- [サンプルコード](https://github.com/VoidAxon/winforms-mvp/tree/master/samples/Kibinago.Samples) — 全サンプル
+- [テストプロジェクト](https://github.com/VoidAxon/winforms-mvp/tree/master/tests/Kibinago.Samples.Tests) — xUnit テスト
 
 ---
 

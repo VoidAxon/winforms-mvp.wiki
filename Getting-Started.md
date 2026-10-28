@@ -9,22 +9,40 @@
 
 | 項目 | バージョン |
 |------|----------|
-| .NET Framework | 4.0 または 4.8 |
+| ターゲット | .NET Framework 4.7.2 以降、または .NET 10 (Windows) |
 | 言語 | 不問（コンパイル済み DLL を参照するため。利用側プロジェクトの C# バージョンに制約なし） |
-| IDE | Visual Studio 2019 以降 / JetBrains Rider / VS Code |
+| IDE | Visual Studio / JetBrains Rider / VS Code (`net10.0-windows` には .NET 10 SDK が必要) |
+| OS | 実行は Windows。ビルドと Presenter のテストは Linux / macOS でも可 (テンプレートが `EnableWindowsTargeting` を設定済み) |
 | 知識 | C# と WinForms の基本 |
 
 ---
 
-## 1. プロジェクトを準備する
+## 0. 推奨: テンプレートで始める
 
-リポジトリをクローンして、サンプルアプリをまず動かしてみることをおすすめします。
+新しいアプリを作るなら、`dotnet new` テンプレートが最短です。サービス登録・View 登録・メインウィンドウ (View インターフェイス + Actions + Presenter + Form) が揃った、警告ゼロでビルドできるプロジェクトが生成されます。
+
+```bash
+dotnet new install Kibinago.Templates::<version>   # 初回のみ。プレビュー期間中はバージョン指定が必須 (入手方法は README のインストール節)
+dotnet new kibinago -n MyApp
+cd MyApp && dotnet run
+dotnet new mvp-window -n OrderEdit         # ウィンドウを追加
+```
+
+オプション (`--framework net472`、`--param-type`、`--validation`、テストプロジェクトの生成など) は [HowTo: テンプレートを使う](HowTo-Use-Templates) を参照してください。
+
+以下の章では、テンプレートが生成するものを **手で 1 つずつ組み立てながら** 仕組みを理解します。
+
+---
+
+## 1. (任意) サンプルアプリを動かす
+
+フレームワークのリポジトリには、機能ごとのデモを集めたサンプルアプリがあります。パッケージを使うだけなら不要です。
 
 ```bash
 git clone https://github.com/VoidAxon/winforms-mvp.git
 cd winforms-mvp
-dotnet build winforms-mvp.sln
-dotnet run --project samples/WinformsMVP.Samples/WinformsMVP.Samples.csproj
+dotnet build Kibinago.sln
+dotnet run --project samples/Kibinago.Samples/Kibinago.Samples.csproj
 ```
 
 サンプルメニューが表示されたら準備は完了です。
@@ -33,7 +51,7 @@ dotnet run --project samples/WinformsMVP.Samples/WinformsMVP.Samples.csproj
 
 ## 2. 最小サンプルを作る (Hello MVP)
 
-ここからは、新しい WinForms プロジェクトに `WinformsMVP` を参照した状態で、最小の MVP 構成を組み立てていきます。
+ここからは、新しい WinForms プロジェクトに `Kibinago` を参照した状態で、最小の MVP 構成を組み立てていきます。
 構成要素は **3 つだけ**:
 
 | 役割 | 何をするか |
@@ -45,7 +63,7 @@ dotnet run --project samples/WinformsMVP.Samples/WinformsMVP.Samples.csproj
 ### 2.1 View インターフェイス
 
 ```csharp
-using WinformsMVP.MVP.Views;
+using Kibinago.Views;
 
 namespace MyFirstMvpApp
 {
@@ -64,18 +82,12 @@ namespace MyFirstMvpApp
 ### 2.2 Presenter
 
 ```csharp
-using WinformsMVP.MVP.Presenters;
+using Kibinago.Presenters;
 
 namespace MyFirstMvpApp
 {
     public class MainPresenter : WindowPresenterBase<IMainView>
     {
-        protected override void OnViewAttached()
-        {
-            // View 注入直後のフック。購読するイベントが無ければ空でよいが、
-            // OnViewAttached は abstract なので override は必須。
-        }
-
         protected override void OnInitialize()
         {
             View.WelcomeMessage = "Hello MVP!";
@@ -87,7 +99,7 @@ namespace MyFirstMvpApp
 **ポイント**
 
 - `WindowPresenterBase<TView>` を継承するだけで、Form 向け Presenter になる。
-- `OnViewAttached()` は `protected abstract` なので **全 Presenter で override 必須**。購読するものが無ければ空実装でよい。
+- View のイベントを購読するときだけ `OnViewAttached()` を override する (既定は空)。
 - `OnInitialize()` は View アタッチ直後・表示前に 1 回呼ばれる初期化フック。
 - `View` プロパティで画面を操作する (画面そのものではなくインターフェイス越し)。
 
@@ -130,14 +142,18 @@ namespace MyFirstMvpApp
 **ポイント**
 
 - `_welcomeLabel` は `private`。Presenter からは見えない。
+- View インターフェイスのプロパティ名は、Form / Control が既に持つメンバー (`Name`、`Text`、`Enabled`、`Visible`、`Font`、`Tag` など) と重ならない名前にする (`CustomerName`、`TitleText` など)。重なると Form の同名メンバーを隠してしまう (警告 CS0108)。Model のプロパティ名 (`Name`) と違ってよい — 検証のフィールド名は Model 側の名前 (`nameof(Customer.Name)`) を使う。
 - `WelcomeMessage` プロパティ越しに `Label.Text` を読み書きする。
 - Form は UI の詳細 (フォント、レイアウト、コントロールの種類) をすべて自分の中に閉じ込める。
+- **.NET 9 以降では**、View インターフェイスを実装する Form / UserControl の public プロパティに `[DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]` (`System.ComponentModel`) を付ける。付けないと WinForms アナライザー **WFO1000** が既定でビルドエラーにする。Visual Studio で 1 件に `Ctrl+.` →「DesignerSerializationVisibility を追加」→「プロジェクト内のすべて修正」で一括付与できる。テンプレートが生成する Form は付与済み ([詳細](HowTo-Use-Templates#designer-と-wfo1000))。
 
 ### 2.4 エントリーポイント
 
 ```csharp
 using System;
 using System.Windows.Forms;
+using Kibinago;              // MvpApplication
+using Kibinago.Presenters;   // Connect 拡張メソッド
 
 namespace MyFirstMvpApp
 {
@@ -149,19 +165,20 @@ namespace MyFirstMvpApp
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
 
-            var view = new MainForm();
-            var presenter = new MainPresenter();
+            var mainForm = new MainForm();
 
-            presenter.AttachView(view);
-            presenter.Initialize();
+            // アタッチ + 初期化 + Form と一緒に Presenter を破棄 (Adopted ホスティング)
+            new MainPresenter().Connect(mainForm);
 
-            Application.Run(view);
+            MvpApplication.Run(mainForm);   // Application.Run + 終了時にフレームワークのサービスを破棄
         }
     }
 }
 ```
 
 実行すると、中央に "Hello MVP!" と表示されたウィンドウが立ち上がります。これが MVP の最小構成です。
+
+> テンプレートの `Program.cs` はこれに、例外ハンドラ (`Application.ThreadException`)、`MvpApplication.Configure(...)` (フレームワークの設定と業務サービスの登録)、View の登録 (`RegisterFromAssembly`、`Navigator` でほかのウィンドウを開くため) を足したものです。起動の書き方はこの形 (メイン Form + `Connect` + `MvpApplication.Run`) に揃えています。
 
 ---
 
@@ -174,7 +191,7 @@ namespace MyFirstMvpApp
 
 ```csharp
 using System;
-using WinformsMVP.MVP.Views;
+using Kibinago.Views;
 
 namespace MyFirstMvpApp
 {
@@ -206,10 +223,11 @@ public class MainPresenter : WindowPresenterBase<IMainView>
 
     protected override void OnViewAttached()
     {
-        View.GreetRequested += OnGreetRequested;
+        // 1 行で購読し、Presenter の破棄時に自動で解除される
+        SubscribeViewEvent(h => View.GreetRequested += h, h => View.GreetRequested -= h, OnGreetRequested);
     }
 
-    private void OnGreetRequested(object sender, EventArgs e)
+    private void OnGreetRequested()
     {
         View.WelcomeMessage = $"Hello, {View.UserName}!";
     }
@@ -218,7 +236,7 @@ public class MainPresenter : WindowPresenterBase<IMainView>
 
 **ポイント**
 
-- `OnViewAttached()` は View が presenter にアタッチされた直後に呼ばれるフック。ここで View のイベントを購読する。
+- `OnViewAttached()` は View が presenter にアタッチされた直後に呼ばれるフック。ここで View のイベントを `SubscribeViewEvent` で購読する (`+=` と `-=` を 1 行で書き、Presenter の破棄時に解除される。ハンドラは引数なしのメソッド)。
 - Presenter は `Button` の存在を知らない。「`GreetRequested` が起きたら何をするか」だけを書く。
 
 ### 3.3 Form (View 実装) を更新する
@@ -279,15 +297,17 @@ public class MainForm : Form, IMainView
 ### 4.1 ViewAction を定義する
 
 ```csharp
-using WinformsMVP.MVP.ViewActions;
+using Kibinago.ViewActions;
 
 public static class MainActions
 {
-    public static readonly ViewAction Greet = ViewAction.Create("Main.Greet");
+    private static readonly ViewActionFactory Factory = ViewAction.Factory.WithQualifier("Main");
+
+    public static readonly ViewAction Greet = Factory.Create(nameof(Greet));   // "Main.Greet"
 }
 ```
 
-`ViewAction` は不変な「アクション識別子」です。文字列リテラル直書きを避け、必ず静的クラスで定数として宣言します。
+`ViewAction` は不変な「アクション識別子」です。文字列リテラル直書きを避け、必ず静的クラスで定数として宣言します。画面名 (`"Main"`) は Factory に 1 回だけ書き、各アクションは `nameof` で名前を付けます。
 
 ### 4.2 View インターフェイス
 
@@ -300,7 +320,6 @@ public interface IMainView : IWindowView
     string UserName { get; }
     bool HasUserName { get; }
 
-    ViewActionBinder ActionBinder { get; }
     event EventHandler UserNameChanged;
 }
 ```
@@ -318,7 +337,7 @@ public class MainPresenter : WindowPresenterBase<IMainView>
     protected override void OnViewAttached()
     {
         // Re-evaluate CanExecute when the input changes.
-        View.UserNameChanged += (s, e) => Dispatcher.RaiseCanExecuteChanged();
+        SubscribeViewEvent(h => View.UserNameChanged += h, h => View.UserNameChanged -= h, Dispatcher.RaiseCanExecuteChanged);
     }
 
     protected override void RegisterViewActions()
@@ -348,7 +367,7 @@ public class MainForm : Form, IMainView
 
     private readonly ViewActionBinder _binder;
 
-    public ViewActionBinder ActionBinder => _binder;
+    public IViewActionBinder ActionBinder => _binder;
     public event EventHandler UserNameChanged;
 
     public MainForm()
@@ -397,7 +416,7 @@ public class MainForm : Form, IMainView
 Presenter から `MessageBox.Show()` を直接呼ぶのは **MVP 違反** です。代わりに `Messages` プロパティ越しに `IMessageService` を使います。
 
 ```csharp
-private void OnGreetRequested(object sender, EventArgs e)
+private void OnGreetRequested()
 {
     Messages.ShowInfo($"Hello, {View.UserName}!", "Greeting");
 }
@@ -409,7 +428,6 @@ private void OnGreetRequested(object sender, EventArgs e)
 |----------|----|----|
 | `Messages` | `IMessageService` | メッセージダイアログ、確認ダイアログ |
 | `Dialogs` | `IDialogProvider` | OpenFile / SaveFile / FolderBrowser |
-| `Files` | `IFileService` | ファイル I/O |
 | `Logger` | `ILogger` | 構造化ロギング |
 
 これらは `ServiceLocator.Current` から遅延解決されます。コンストラクタ引数は不要です。
@@ -418,11 +436,45 @@ private void OnGreetRequested(object sender, EventArgs e)
 
 ---
 
+## 6. 業務サービスを Presenter に渡す (DI なし)
+
+リポジトリなどの業務サービスは、**`Program` で 1 回作り、Presenter のコンストラクタに渡します**。メイン Presenter は、自分が開くウィンドウの Presenter にそれを渡します。DI コンテナもサービスロケーターも要りません。
+
+```csharp
+// Program.Main
+var orders = new SqlOrderRepository(connectionString);
+var mainForm = new MainForm();
+new MainPresenter(orders).Connect(mainForm);
+MvpApplication.Run(mainForm);
+
+// MainPresenter
+public class MainPresenter : WindowPresenterBase<IMainView>
+{
+    private readonly IOrderRepository _orders;
+
+    public MainPresenter(IOrderRepository orders) => _orders = orders;   // コンストラクタは依存だけ
+
+    private void OnEdit(int orderId)
+    {
+        var r = Navigator.For(new OrderEditPresenter(_orders)).WithParam(orderId).ShowAsModal<Order>();
+        if (r.IsOk) Reload();
+    }
+}
+```
+
+- 実行時の値 (編集する ID など) はコンストラクタではなく `WithParam` で渡します (`IInitializable<TParam>`)。
+- 画面の部品 (UserControl) の Presenter も同じで、親 Presenter が `AttachChild(new CustomerPanelPresenter(_orders), View.CustomerPanel)` で渡します。
+- Presenter のテストではフェイクのリポジトリをコンストラクタに渡すだけです。
+- M.E.DI を使う場合は [DI リファレンス](Reference-DependencyInjection) を参照してください (コンテナが Presenter を作ります)。
+
+---
+
 ## 次のステップ
 
 | 目的 | 読むべきページ |
 |------|--------------|
 | もう少し本格的なアプリを作りたい | [チュートリアル: 最初のアプリを作る](Tutorial-Building-Your-First-App) |
+| テンプレートで新規アプリ・ウィンドウを生成したい | [HowTo: テンプレートを使う](HowTo-Use-Templates) |
 | なぜ MVP なのかを理解したい | [MVP パターンとは](Concept-MVP-Pattern) |
 | フレームワークの全体像を掴みたい | [アーキテクチャ概観](Concept-Architecture-Overview) |
 | ViewAction を深掘りしたい | [ViewAction システム](Reference-ViewAction-System) |
@@ -453,4 +505,4 @@ register.RegisterFromAssembly(Assembly.GetExecutingAssembly());
 
 **`MessageBox.Show()` を Presenter から呼んでテストできない**
 
-Presenter は WinForms 型に直接依存してはいけません。`Messages.ShowInfo()` 等のサービス経由に書き換えてください。テスト時は `MockMessageService` 等をサービスプロバイダに登録して差し替えることでダイアログの呼び出しを検証できます。
+Presenter は WinForms 型に直接依存してはいけません。`Messages.ShowInfo()` 等のサービス経由に書き換えてください。テスト時は `Kibinago.Testing` の `TestServices.CreateFakes()` で得たフェイク (`fakes.Messages` 等) を `PresenterTestHost.Start(fakes.Provider, presenter, view)` で渡せば、ダイアログの呼び出しを検証できます ([HowTo: Presenter をテストする](HowTo-Test-A-Presenter))。

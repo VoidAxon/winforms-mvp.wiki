@@ -10,7 +10,9 @@
 
 > **前提条件**: [はじめに (Getting Started)](Getting-Started) で扱った基本概念 (View インターフェイス、Presenter、ViewAction) を理解していること。
 
-完成形のサンプルコードは `samples/WinformsMVP.Samples/ToDoDemo/` にあります。詰まったらそちらと見比べてください。
+> **ヒント**: プロジェクトは `dotnet new kibinago -n MyTodoApp` で作ると、`Program.Main` の登録処理まで揃った状態から始められます ([HowTo: テンプレートを使う](HowTo-Use-Templates))。
+
+完成形のサンプルコードは [`samples/Kibinago.Samples/ToDoDemo/`](https://github.com/VoidAxon/winforms-mvp/tree/master/samples/Kibinago.Samples/ToDoDemo) にあります。詰まったらそちらと見比べてください。
 
 ---
 
@@ -59,38 +61,25 @@ MyTodoApp/
 
 ## Step 1: モデル (TodoItem) を作る
 
-業務データを保持するシンプルなクラスです。`ICloneable` も実装しておくと、後の ChangeTracker で深いコピーが速くなります。
+業務データを保持するシンプルなクラスです。`Clone` や `Equals` は書きません。
 
 ```csharp
 using System;
 
 namespace MyTodoApp
 {
-    public class ToDoItem : ICloneable
+    public class ToDoItem
     {
         public Guid Id { get; set; } = Guid.NewGuid();
         public string Title { get; set; }
         public bool IsCompleted { get; set; }
-
-        public object Clone()
-            => new ToDoItem { Id = Id, Title = Title, IsCompleted = IsCompleted };
-
-        public override bool Equals(object obj)
-            => obj is ToDoItem other
-               && Id == other.Id
-               && Title == other.Title
-               && IsCompleted == other.IsCompleted;
-
-        public override int GetHashCode()
-            => (Id, Title, IsCompleted).GetHashCode();
     }
 }
 ```
 
 ポイント:
 
-- `Equals` を override しないと `ChangeTracker` が参照比較になってしまう (詳細: [ChangeTracker § 比較の解決順序](Reference-ChangeTracker#比較の解決順序))
-- `Clone()` 内で値型・`string` はそのままコピー (浅いコピーで OK)
+- Step 7 の `ChangeTracker` は、スナップショットをリフレクションの深いコピーで撮り、内容 (フィールド) で比較するので、モデルに `Clone` / `Equals` は要らない。`ICloneable` / `Equals` があっても使わない (詳細: [ChangeTracker § 比較の解決順序](Reference-ChangeTracker#比較の解決順序))
 
 ---
 
@@ -101,8 +90,8 @@ UI 型は一切露出させません ([MVP 鉄則 1](Concept-MVP-Pattern#3-つ�
 ```csharp
 using System;
 using System.Collections.Generic;
-using WinformsMVP.MVP.ViewActions;
-using WinformsMVP.MVP.Views;
+using Kibinago.ViewActions;
+using Kibinago.Views;
 
 namespace MyTodoApp
 {
@@ -121,7 +110,6 @@ namespace MyTodoApp
         bool HasUnsavedChanges { get; set; }
 
         // ActionBinder
-        ViewActionBinder ActionBinder { get; }
 
         // 状態変化イベント (CanExecute 再評価用)
         event EventHandler SelectionChanged;
@@ -135,16 +123,19 @@ namespace MyTodoApp
 ## Step 3: ActionKey を定義する
 
 ```csharp
-using WinformsMVP.MVP.ViewActions;
+using Kibinago.ViewActions;
 
 namespace MyTodoApp
 {
     public static class ToDoActions
     {
-        public static readonly ViewAction Add            = ViewAction.Create("ToDo.Add");
-        public static readonly ViewAction Delete         = ViewAction.Create("ToDo.Delete");
-        public static readonly ViewAction ToggleComplete = ViewAction.Create("ToDo.ToggleComplete");
-        public static readonly ViewAction Save           = ViewAction.Create("ToDo.Save");
+        // 画面のスコープ名を 1 か所で付ける (キーは "ToDo.Add" など)
+        private static readonly ViewActionFactory Factory = ViewAction.Factory.WithQualifier("ToDo");
+
+        public static readonly ViewAction Add            = Factory.Create(nameof(Add));
+        public static readonly ViewAction Delete         = Factory.Create(nameof(Delete));
+        public static readonly ViewAction ToggleComplete = Factory.Create(nameof(ToggleComplete));
+        public static readonly ViewAction Save           = Factory.Create(nameof(Save));
     }
 }
 ```
@@ -157,7 +148,7 @@ namespace MyTodoApp
 
 ```csharp
 using System.Collections.Generic;
-using WinformsMVP.MVP.Presenters;
+using Kibinago.Presenters;
 
 namespace MyTodoApp
 {
@@ -185,8 +176,9 @@ namespace MyTodoApp
 
         protected override void OnViewAttached()
         {
-            View.SelectionChanged += (s, e) => Dispatcher.RaiseCanExecuteChanged();
-            View.InputChanged     += (s, e) => Dispatcher.RaiseCanExecuteChanged();
+            // 1 行で購読し、Presenter の破棄時に自動で解除される
+            SubscribeViewEvent(h => View.SelectionChanged += h, h => View.SelectionChanged -= h, Dispatcher.RaiseCanExecuteChanged);
+            SubscribeViewEvent(h => View.InputChanged += h, h => View.InputChanged -= h, Dispatcher.RaiseCanExecuteChanged);
         }
 
         private void OnAdd()            { /* TBD */ }
@@ -217,9 +209,9 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Linq;
 using System.Windows.Forms;
-using WinformsMVP.Common;
-using WinformsMVP.MVP.Views;
-using WinformsMVP.MVP.ViewActions;
+using Kibinago.Common;
+using Kibinago.Views;
+using Kibinago.ViewActions;
 
 namespace MyTodoApp
 {
@@ -266,7 +258,7 @@ namespace MyTodoApp
             _binder.Add(ToDoActions.ToggleComplete, _btnToggle);
         }
 
-        public ViewActionBinder ActionBinder => _binder;
+        public IViewActionBinder ActionBinder => _binder;
         public event EventHandler SelectionChanged;
         public event EventHandler InputChanged;
 
@@ -311,6 +303,8 @@ namespace MyTodoApp
     }
 }
 ```
+
+> **ポイント (Designer を使う場合):** この例はコードだけで UI を組み立てていますが、.NET 9 以降では、View インターフェイスを実装する public プロパティ (`Items` / `SelectedItem` / `NewTaskTitle` など) に `[DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]` を付けてください。付けないと WinForms アナライザー **WFO1000** が既定でビルドエラーにします (`Ctrl+.` →「プロジェクト内のすべて修正」で一括付与可)。`dotnet new mvp-window` が生成する Form は付与済みです ([HowTo: テンプレートを使う](HowTo-Use-Templates#designer-と-wfo1000))。
 
 ---
 
@@ -357,30 +351,25 @@ private void OnToggleComplete()
 `ChangeTracker<List<ToDoItem>>` で「未保存の変更があるか」を追跡します。
 
 ```csharp
-using WinformsMVP.Common;
+using Kibinago.Common;
 
 public class ToDoPresenter : WindowPresenterBase<IToDoView>
 {
-    private ChangeTracker<List<ToDoItem>> _tracker;
+    private List<ToDoItem> _items;                    // データは Presenter が持つ
+    private ChangeTracker<List<ToDoItem>> _tracker;  // トラッカーは変更の検出だけ
 
     protected override void OnInitialize()
     {
-        var items = LoadInitialItems();
-        _tracker = new ChangeTracker<List<ToDoItem>>(items);
-        View.Items = _tracker.CurrentValue;
+        _items = LoadInitialItems();
+        _tracker = TrackChanges(_items);              // _items そのものを覚え、スナップショットを撮る
+        View.Items = _items;
         UpdateDirtyState();
-
-        _tracker.IsChangedChanged += (s, e) =>
-        {
-            UpdateDirtyState();
-            Dispatcher.RaiseCanExecuteChanged();
-        };
     }
 
     protected override void OnViewAttached()
     {
-        View.SelectionChanged += (s, e) => Dispatcher.RaiseCanExecuteChanged();
-        View.InputChanged     += (s, e) => Dispatcher.RaiseCanExecuteChanged();
+        SubscribeViewEvent(h => View.SelectionChanged += h, h => View.SelectionChanged -= h, Dispatcher.RaiseCanExecuteChanged);
+        SubscribeViewEvent(h => View.InputChanged += h, h => View.InputChanged -= h, Dispatcher.RaiseCanExecuteChanged);
     }
 
     protected override void RegisterViewActions()
@@ -392,29 +381,32 @@ public class ToDoPresenter : WindowPresenterBase<IToDoView>
         Dispatcher.Register(ToDoActions.ToggleComplete, OnToggleComplete,
             canExecute: () => View.HasSelection);
         Dispatcher.Register(ToDoActions.Save, OnSave,
-            canExecute: () => _tracker.IsChanged);     // ← 未保存があるときだけ Save 有効
+            canExecute: () => _tracker != null && _tracker.IsChanged);  // ← 未保存があるときだけ Save 有効
     }
 
     private void OnAdd()
     {
-        var newList = _tracker.CurrentValue.ToList();
-        newList.Add(new ToDoItem { Title = View.NewTaskTitle.Trim() });
-        _tracker.UpdateCurrentValue(newList);
-        View.Items = _tracker.CurrentValue;
+        _items.Add(new ToDoItem { Title = View.NewTaskTitle.Trim() });  // _items をその場で編集
+        View.Items = _items;
         View.NewTaskTitle = string.Empty;
+        UpdateDirtyState();                            // tracker は通知しないので、ここで読む
     }
 
-    // OnDelete / OnToggleComplete も同様に _tracker.UpdateCurrentValue を呼ぶ
+    // OnDelete / OnToggleComplete も同様に _items を編集してから UpdateDirtyState を呼ぶ
 
     private void OnSave()
     {
-        SaveToStorage(_tracker.CurrentValue);
-        _tracker.AcceptChanges();                       // ← 確定
+        SaveToStorage(_items);
+        _tracker.AcceptChanges();                      // ← スナップショットを撮り直す → IsChanged == false
+        UpdateDirtyState();
         Messages.ShowInfo("Saved successfully!", "Save");
     }
 
     private void UpdateDirtyState()
-        => View.HasUnsavedChanges = _tracker.IsChanged;
+    {
+        View.HasUnsavedChanges = _tracker.IsChanged;
+        Dispatcher.RaiseCanExecuteChanged();
+    }
 
     private void SaveToStorage(List<ToDoItem> items)
     {
@@ -423,7 +415,7 @@ public class ToDoPresenter : WindowPresenterBase<IToDoView>
 }
 ```
 
-> **重要**: `_items` を直接変更するのではなく、新しいリストを作って `_tracker.UpdateCurrentValue(newList)` を呼びます。これで `ChangeTracker` が変更を検知できます。
+> **重要**: tracker は `_items` そのもの (参照) を追跡しているので、`_items` をその場で編集すれば `IsChanged` にすぐ反映されます (追加・削除・項目の編集のどれも検出されます)。`_items = new List<ToDoItem>(...)` のように変数を差し替えた場合は、`_tracker = TrackChanges(_items)` で tracker を作り直してください。tracker は変更を通知しないため、編集のたびに `UpdateDirtyState()` で表示と `canExecute` を更新します。
 
 Form 側で `Save` ボタンを追加 (Step 5 と同様の手順):
 
@@ -445,15 +437,11 @@ _binder.Add(ToDoActions.Save, _btnSave);
 
 ## Step 8: ウィンドウクローズ時の確認を加える
 
-Pull 方向 (× ボタン) のクローズ要求に対して、未保存があれば確認します。`CanClose` を override するだけです。Forms にクローズコードを書く必要はありません。
+× ボタンのクローズ要求に対して、未保存があれば確認します。`CanClose` を override するだけです。Presenter の `RequestClose` (「閉じる」ボタンなど) も同じ `CanClose` を通ります。Forms にクローズコードを書く必要はありません。
 
 ```csharp
 protected override bool CanClose(CloseReason reason)
 {
-    // Never block system-level shutdowns.
-    if (reason == CloseReason.SystemShutdown || reason == CloseReason.TaskManager)
-        return true;
-
     if (_tracker.IsChanged &&
         !Messages.ConfirmYesNo("Discard unsaved changes?", "Confirm"))
     {
@@ -474,23 +462,21 @@ protected override bool CanClose(CloseReason reason)
 Presenter は WinForms に依存しないので、UI なしでテストできます。
 
 ```csharp
-public class ToDoPresenterTests
+public class ToDoPresenterTests : IDisposable
 {
-    private readonly MockServices _mockServices;
-    private readonly MockToDoView _view;
-    private readonly ToDoPresenter _presenter;
+    private readonly FakeServices _fakes = TestServices.CreateFakes();   // Kibinago.Testing パッケージ
+    private readonly MockToDoView _view = new MockToDoView();
+    private readonly PresenterTestHost _host;
 
     public ToDoPresenterTests()
     {
-        _mockServices = new MockServices();
-        _view = new MockToDoView();
-        _presenter = new ToDoPresenter().WithServiceProvider(_mockServices.Provider);
+        // フェイクのフレームワークサービスを渡し、View のアタッチ + 実際の初期化を行う
+        _host = PresenterTestHost.Start(_fakes.Provider, new ToDoPresenter(), _view);
 
-        _presenter.AttachView(_view);
-        _presenter.Initialize();
-
-        _mockServices.Reset();
+        _fakes.Messages.ClearCalls();
     }
+
+    public void Dispose() => _host.Dispose();   // Presenter を破棄 (Cleanup + 購読解除)。xUnit はテストごとに呼ぶ
 
     [Fact]
     public void Add_WithValidTitle_AddsItemAndClearsInput()
@@ -518,11 +504,11 @@ public class ToDoPresenterTests
     {
         _view.SelectedItem = _view.Items[0];
         _view.RaiseSelectionChanged();
-        _mockServices.MessageService.ConfirmYesNoResult = true;
+        _fakes.Messages.EnqueueYesNo(true);   // 次の ConfirmYesNo に Yes と答える
 
         _view.Binder.Dispatch(ToDoActions.Delete);
 
-        Assert.True(_mockServices.MessageService.ConfirmDialogShown);
+        Assert.Contains(_fakes.Messages.Calls, m => m.Kind == MessageKind.YesNo);
         Assert.DoesNotContain(_view.Items, i => i.Title == "Read the framework docs");
     }
 
@@ -538,12 +524,12 @@ public class ToDoPresenterTests
         _view.Binder.Dispatch(ToDoActions.Save);
 
         Assert.False(_view.HasUnsavedChanges);                           // clean
-        Assert.True(_mockServices.MessageService.InfoMessageShown);
+        Assert.Contains(_fakes.Messages.Calls, m => m.Kind == MessageKind.Info);
     }
 }
 ```
 
-Mock View はインターフェイスを実装するだけのシンプルなクラスです。詳細は [HowTo: Presenter をテストする](HowTo-Test-A-Presenter) を参照。
+Mock View はインターフェイスを実装するだけのシンプルなクラスです (`public CapturingActionBinder Binder { get; } = new CapturingActionBinder(); public IViewActionBinder ActionBinder => Binder;` でアクションを Dispatch できるようにします)。詳細は [HowTo: Presenter をテストする](HowTo-Test-A-Presenter) を参照。
 
 ---
 
@@ -567,12 +553,12 @@ Mock View はインターフェイスを実装するだけのシンプルなク�
 |------|------------|
 | ViewAction を深掘りしたい | [ViewAction システム](Reference-ViewAction-System) |
 | 複数ウィンドウを扱うアプリにしたい | [WindowNavigator](Reference-WindowNavigator) |
-| データを実ファイル/DB に保存したい | [Platform Services](Reference-Platform-Services) (`IFileService`) |
+| データを実ファイル/DB に保存したい | [Platform Services § ファイル・データベース・HTTP](Reference-Platform-Services#ファイルデータベースhttp) |
 | 親子データの連動を扱いたい | [HowTo: マスター/詳細パターン](HowTo-Implement-Master-Detail) |
 | 非同期処理 (大量データ読み込み等) を加えたい | [HowTo: 非同期処理を扱う](HowTo-Handle-Async-Operations) |
 | 設計ルールを徹底的に理解したい | [MVP 設計ルール (全 17 条)](Design-Rules) |
 | 既存の WinForms アプリを段階的に MVP 化したい | [HowTo: 従来の WinForms から移行する](HowTo-Migrate-From-Legacy-WinForms) |
 
-完成形のコードは `samples/WinformsMVP.Samples/ToDoDemo/` を参照してください。
+完成形のコードは [`samples/Kibinago.Samples/ToDoDemo/`](https://github.com/VoidAxon/winforms-mvp/tree/master/samples/Kibinago.Samples/ToDoDemo) を参照してください。
 
 Happy coding!

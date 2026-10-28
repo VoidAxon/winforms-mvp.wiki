@@ -24,7 +24,7 @@ protected override void Cleanup()
 
 ## 道具:`CompositeDisposable` + `DisposeWith`
 
-`WinformsMVP.Common` にあります。外部依存ゼロ・net40 対応:
+`Kibinago.Common` にあります。外部依存ゼロ:
 
 | 型 | 役割 |
 |----|------|
@@ -70,24 +70,30 @@ protected override void OnViewAttached()
 // No _bind field, no null guard, no Cleanup override.
 ```
 
-### View イベント(`+=` / `-=`)も同じ流儀で
+### View イベントは `SubscribeViewEvent` で 1 行に
 
-イベント購読自体は `IDisposable` ではないので、`Disposable.Create` で包みます:
+View のイベントは基底の `SubscribeViewEvent` で購読します。`+=` と、それに対応する `-=` を 1 行で書け、Presenter の破棄時に自動で解除されます:
 
 ```csharp
 protected override void OnViewAttached()
 {
-    EventHandler handler = (s, e) => _category.Select(View.SelectedCategory);
-    View.CategorySelected += handler;
-    Disposable.Create(() => View.CategorySelected -= handler).DisposeWith(Disposables);
+    SubscribeViewEvent(h => View.CategorySelected += h, h => View.CategorySelected -= h,
+                       () => _category.Select(View.SelectedCategory));
+    SubscribeViewEvent<SearchArgs>(h => View.SearchRequested += h, h => View.SearchRequested -= h,
+                                   e => Search(e.Text));   // EventHandler<T> は引数を受け取る
 }
 ```
 
-detach 時にバッグが解放されると同時に、すべての `-=` が自動実行されます。解除漏れは構造的に起きません。
+- **解除漏れが起きない**: 返り値のトークンは自動で `Disposables` に入ります(早めに解除したいときだけトークンを `Dispose`)。
+- **破棄の途中で届いたイベントは無視**: ウィンドウを閉じるとき、フレームワークは Presenter を先に破棄し、そのあと Form(とコントロール)を破棄します。コントロールが破棄の途中で `SelectionChanged` などを発火しても、破棄が始まった Presenter のハンドラーは呼ばれません。
+- **ハンドラーはラムダで書ける**: `-=` のために名前付きメソッド(`object sender, EventArgs e`)を用意する必要がありません。
+- ハンドラーは発火したスレッドで同期的に呼ばれ、例外は発火元へ伝わります。
+
+以前の書き方(`+=` と `Disposable.Create(() => View.X -= handler).DisposeWith(Disposables)`)も引き続き動きますが、上の 2 点(解除漏れ・破棄中のイベント)を自分で守る必要があります。
 
 ### Before / After(実例:CascadeDemo)
 
-リファクタ前の `CascadePresenters.cs` は、Presenter 3 つがそれぞれ `_bind` フィールド + null ガード + `Cleanup` オーバーライド + 手動 `-=` を抱えていました。リファクタ後は上記の 2 パターンだけになり、**`Cleanup` オーバーライドは 3 つとも削除**されています。現物は `samples/WinformsMVP.Samples/CascadeDemo/CascadePresenters.cs` を見てください。
+リファクタ前の `CascadePresenters.cs` は、Presenter 3 つがそれぞれ `_bind` フィールド + null ガード + `Cleanup` オーバーライド + 手動 `-=` を抱えていました。リファクタ後は上記の 2 パターンだけになり、**`Cleanup` オーバーライドは 3 つとも削除**されています。現物は [`samples/Kibinago.Samples/CascadeDemo/CascadePresenters.cs`](https://github.com/VoidAxon/winforms-mvp/blob/master/samples/Kibinago.Samples/CascadeDemo/CascadePresenters.cs) を見てください。
 
 ---
 
@@ -96,7 +102,7 @@ detach 時にバッグが解放されると同時に、すべての `-=` が自�
 これは**汎用インフラであって、義務ではありません**:
 
 - **解放すべき購読がない Presenter** → `Disposables` に触れる必要はありません。遅延生成なのでコストもゼロです。
-- **単一 Presenter 内で完結する固定段数のカスケード** → 素朴なイベントハンドラ実装には管理すべき disposable 自体がなく、この道具の出番もありません。`Cascade` + Store + バッグは、**複数 Presenter の疎結合・深い/可変段数・共有状態が必要**な場面のための装備です。
+- **単一 Presenter 内で完結する固定段数のカスケード** → 素朴なイベントハンドラ実装には管理すべき disposable 自体がなく、この道具の出番もありません。`Cascade` + `Selection<T>` + バッグは、**複数 Presenter の疎結合・深い/可変段数・共有状態が必要**な場面のための装備です。
 - **fluent builder の先回り追加はしない**(`Cascade.From().Into().Build()` のような)。3 段なら `Bind(...).DisposeWith(...)` を 2 行書けば十分明瞭です。
 
 一言でまとめると:**購読があれば使う、なければ使わない。**
@@ -105,9 +111,9 @@ detach 時にバッグが解放されると同時に、すべての `-=` が自�
 
 - **逆順解放**:構築と逆の順序で解放されます(「後に作った依存を先に壊す」の直感どおり)。
 - **冪等**:`CompositeDisposable` も `Disposable.Create` も解放は高々 1 回。多重 `Dispose` は安全です。
+- **例外に強い**:途中のメンバーが `Dispose` で例外を投げても、残りのメンバーはすべて解放されてから例外が再スローされます。`Cleanup` が例外を投げた場合も、Presenter の `Disposables` は解放されます。
 - **スレッド**:WinForms では購読も解放も UI スレッド上なので、ロックは持ちません(設計判断)。バックグラウンドスレッドから同じバッグに触らないでください。
 - **Presenter 全寿命より短い購読**:途中で解除したい購読は、戻り値を自分で持って個別に `Dispose` してください。バッグは「Presenter と共に死ぬもの」専用です。
-- **net40**:`List<T>`・ジェネリック拡張メソッド・`Action` のみで構成されており、追加要件はありません。
 
 ## Rx / ReactiveUI との関係
 

@@ -15,11 +15,11 @@
 
 ### ActionKey
 
-`ViewAction` の別名。アクションの不変識別子。`ViewAction.Create("Module.Save")` で生成する。
+`ViewAction` の別名。アクションの不変識別子。画面の Actions クラスでは `ViewActionFactory` から生成する (単発なら `ViewAction.Create("Module.Save")`)。
 
 ### AcceptChanges
 
-`ChangeTracker<T>.AcceptChanges()`。現在値を新しいベースラインとして確定するメソッド。`IChangeTracking` インターフェイスのメンバー。
+`ChangeTracker<T>.AcceptChanges()`。追跡中のオブジェクトのスナップショットを撮り直し、`IsChanged` を `false` にするメソッド (保存後に呼ぶ)。`IChangeTracking` インターフェイスのメンバー。引数版 `AcceptChanges(T value)` は `value` を新しいスナップショットにする (追跡中のオブジェクトには触れない)。
 
 ### CanExecute
 
@@ -29,7 +29,7 @@
 
 ### ChangeTracker
 
-`ChangeTracker<T>` クラス。編集 / キャンセル用の変更追跡を提供する。`IChangeTracking` と `IRevertibleChangeTracking` を実装。
+`ChangeTracker<T>` クラス。データがスナップショット (読み込み時 / 最後の保存時) から変わったかを **検出するだけ** のクラス。データは保持せず、元に戻す機能もない。`IChangeTracking` を実装。Presenter では `TrackChanges(value)` で作る。
 
 詳細: [ChangeTracker](Reference-ChangeTracker)
 
@@ -41,7 +41,7 @@
 
 ### CanClose
 
-`WindowPresenterBase` の `protected virtual bool CanClose(CloseReason reason)` override。Pull 方向のクローズゲート。`false` を返すとクローズをブロックする。非同期バリアント: `protected virtual void CanClose(CloseReason reason, Action<bool> proceed)`。
+`WindowPresenterBase` の `protected virtual bool CanClose(CloseReason reason)` override。クローズゲート。開いたウィンドウのクローズ (X / Alt+F4 / オーナーのクローズ、および `RequestClose`) はすべてここを通る (システムシャットダウン / タスクマネージャを除く)。`false` を返すとクローズをブロックする。非同期バリアント: `protected virtual Task<bool> CanCloseAsync(CloseReason reason)` (既定は `CanClose(reason)` を返す。旧コールバック形式 `CanClose(reason, Action<bool> proceed)` は削除済み)。
 
 詳細: [Window Closing Model](Concept-Window-Closing-Model)
 
@@ -63,11 +63,11 @@ UserControl 系の View を扱う Presenter 基底クラス。`ControlPresenterB
 
 ### DefaultServiceProvider
 
-`IServiceRegistry` + `IServiceProvider` の組み込み実装。`ServiceLocator.Configure(...)` で自動的に使われる。外部 DI コンテナを使わないアプリのサービス登録先。
+`IServiceRegistry` + `IServiceProvider` の組み込み実装。`MvpApplication.Configure(...)` (低レベルの `ServiceLocator.Configure(...)` も) で自動的に使われる。外部 DI コンテナを使わないアプリのサービス登録先。
 
 ### DialogProvider
 
-`IDialogProvider`。`OpenFileDialog` / `SaveFileDialog` / `FolderBrowserDialog` 等のシステムダイアログを抽象化したサービス。Presenter からは `Dialogs` プロパティでアクセスする。
+`IDialogProvider`。`OpenFileDialog` / `SaveFileDialog` / `FolderBrowserDialog` / `ColorDialog` のシステムダイアログを抽象化したサービス。Presenter からは `Dialogs` プロパティでアクセスする。フォント・印刷系ダイアログは `Kibinago` パッケージの `IWinFormsDialogProvider : IDialogProvider` にある。
 
 詳細: [Platform Services § IDialogProvider](Reference-Platform-Services#idialogprovider--システムダイアログ)
 
@@ -79,15 +79,9 @@ UserControl 系の View を扱う Presenter 基底クラス。`ControlPresenterB
 
 ### EventAggregator
 
-`EventAggregator` クラス。Presenter 間の疎結合な pub/sub。弱参照 + UI スレッド自動マーシャリング付き。
+`EventAggregator` クラス。Presenter 間の疎結合な pub/sub。購読は返されたトークンを Dispose するまで有効。UI スレッド自動マーシャリング付き。
 
 詳細: [EventAggregator](Reference-EventAggregator)
-
-### FileService
-
-`IFileService`。`File.ReadAllText` 等の薄いラッパー。テスト時に in-memory モックに差し替えるためのサービス。Presenter からは `Files` プロパティでアクセスする。
-
-詳細: [Platform Services § IFileService](Reference-Platform-Services#ifileservice--ファイル-io)
 
 ### Fluent API
 
@@ -99,9 +93,9 @@ UserControl 系の View を扱う Presenter 基底クラス。`ControlPresenterB
 
 ## I — N
 
-### IChangeTracking / IRevertibleChangeTracking
+### IChangeTracking
 
-.NET 標準のインターフェイス。`ChangeTracker<T>` がこれらを実装することで、`AcceptChanges()` / `RejectChanges()` を統一 API で扱える。
+.NET 標準のインターフェイス (`IsChanged` / `AcceptChanges()`)。`ChangeTracker<T>` が実装する。元に戻す `IRevertibleChangeTracking` は実装しない (復元は tracker の役割ではない)。
 
 ### IMessageService
 
@@ -117,19 +111,19 @@ ViewAction の使い方の 2 種類。Implicit ではフレームワークが自
 
 ### IModuleRegistrar
 
-複数プロジェクト構成での View と Service の登録を担うインターフェイス。`WinformsMVP.DependencyInjection` パッケージで提供。
+複数プロジェクト構成での View と Service の登録を担うインターフェイス。`Kibinago.DependencyInjection` パッケージで提供。
 
 詳細: [Dependency Injection § IModuleRegistrar](Reference-DependencyInjection#imoduleregistrar-モジュール単位の登録)
 
 ### IPresenterFactory
 
-DI 管理の依存を持つ子 Presenter を生成するためのファクトリ。親 Presenter がコンストラクタで受け取り、`_presenters.Create<ChildPresenter>()` で子を取得する。
+DI 管理の依存を持つ子 Presenter を生成するためのファクトリ。親 Presenter がコンストラクタで受け取り、`_presenters.Create<ChildPresenter>()` で子を取得する。M.E.DI 実装 (`ServiceProviderPresenterFactory`) は Presenter ごとに `IServiceScope` を作り、Presenter の破棄と一緒にスコープも破棄する。
 
 詳細: [Dependency Injection § IPresenterFactory](Reference-DependencyInjection#ipresenterfactory-子-presenter-の生成)
 
 ### RequestClose
 
-`WindowPresenterBaseCore<TView>` が提供する Push 方向のクローズメソッド。インターフェイスの実装不要。2 つのオーバーロードがある:
+`WindowPresenterBaseCore<TView>` が提供する Push 方向のクローズメソッド。インターフェイスの実装不要。開いたウィンドウでは X と同じく `CanClose` / `CanCloseAsync` (`CloseReason.Normal`) を通り、渡した結果はゲートが許可したときに呼び出し元へ届く候補になる。ウィンドウ表示前 (`OnInitialize` など) に呼ぶと、ゲートを通らずに表示をキャンセルする。2 つのオーバーロードがある:
 
 - `protected void RequestClose(InteractionStatus status = InteractionStatus.Ok)` — 業務結果なしで閉じる
 - `protected void RequestClose<TResult>(TResult result, InteractionStatus status = InteractionStatus.Ok)` — 型付き業務結果を返して閉じる (`TResult` は引数から推論される)
@@ -153,6 +147,7 @@ View インターフェイスの 3 層の継承構造。
 - **`IViewBase`** — すべての View 共通の **ルート** (空のマーカー)。義務を課さない。アクション生成コントロールを持たない View (静的なスプラッシュ等) はこれを直接実装してよい。
 - **`IActionableView : IViewBase`** — ViewAction システムに参加する View が実装する中間層。`ActionBinder` (`IViewActionBinder`) を 1 つ公開する。
 - **`IWindowView : IActionableView`** — Form (ウィンドウ) 用のマーカー。独自メンバーも WinForms 型も持たない (`Handle` / `IsDisposed` / `Activate` も含まない)。クローズ制御は Presenter の `CanClose(CloseReason)` override / `RequestClose(...)` で行い、ライフサイクル・アクティブ化は具象 Form 側でフレームワークが扱う。モーダルダイアログの `owner` として渡せる (Navigator が実行時に実ウィンドウへ解決する)。
+- **`IValidatableView : IViewBase`** — 検証エラーを表示する View が追加で実装する。`ValidationErrors` (`IValidationErrorDisplay`) を 1 つ公開し、Presenter の `Validation` に自動接続される。Form では通常 `ErrorProviderDisplay` を返す ([フォーム入力を検証する](HowTo-Validate-Form-Input))。
 
 慣習として、Form 系の View は `IWindowView` を、UserControl 系の View は `IViewBase` (アクションを持つなら `IActionableView`) を起点に定義する。`IViewBase` は「UserControl 専用」ではなく、全 View の共通ルートである点に注意。
 
@@ -176,7 +171,7 @@ View インターフェイスと Form クラスの紐付けを管理するレジ
 
 ### Mock
 
-テスト用のモックオブジェクト。`MockMessageService`、`MockDialogProvider` 等の個別 Mock サービスを `DefaultServiceProvider` に登録し、各 Presenter テストで Mock View と一緒に使う。
+テスト用のモックオブジェクト。View インターフェイスのモック (Mock View) はテスト側で書き、フレームワークサービスは `Kibinago.Testing` パッケージのフェイク (`TestServices.CreateFakes()` → `FakeMessageService`、`FakeDialogProvider`、`FakeWindowNavigator` 等) を `PresenterTestHost.Start(fakes.Provider, presenter, view)` で渡して一緒に使う。
 
 詳細: [HowTo: Presenter をテストする](HowTo-Test-A-Presenter)
 
@@ -206,7 +201,7 @@ Model-View-Presenter。本フレームワークが採用する設計パターン
 
 ### ServiceLocator
 
-`ServiceLocator.Current` (静的プロパティ)。アプリ全体で使われる `IServiceProvider` 実体を保持する。`Program.Main` で 1 回だけ `ServiceLocator.Configure(...)` か `ServiceLocator.Current =` で設定する。M.E.DI の場合は `provider.UseWinformsMVP()` で設定される。
+`ServiceLocator.Current` (静的プロパティ)。アプリ全体で使われる `IServiceProvider` 実体を保持する。`Program.Main` で 1 回だけ `MvpApplication.Configure(...)` で設定する (低レベルの `ServiceLocator.Configure(...)` / `ServiceLocator.Current =` も可)。M.E.DI の場合は `provider.UseKibinago()` で設定される。
 
 ### Presenter
 
@@ -216,17 +211,13 @@ MVP の中央コンポーネント。ユースケースロジックを持ち、V
 
 ### Pull (方向)
 
-ウィンドウクローズモデルで、フレームワーク (`FormClosing`) が起点となる方向。Presenter の `CanClose(CloseReason reason)` override でゲートする。
+ウィンドウクローズモデルで、フレームワーク (`FormClosing`: X / Alt+F4 / オーナーのクローズ) が起点となる方向。Presenter の `CanClose(CloseReason reason)` override でゲートする。Push 方向のクローズも同じゲートを通る。
 
 詳細: [Window Closing Model](Concept-Window-Closing-Model)
 
 ### Push (方向)
 
-ウィンドウクローズモデルで、Presenter (`OnSave` / `OnCancel` 等) が起点となる方向。基底 `RequestClose(result, status)` / `RequestClose(status)` メソッドで通知する。
-
-### RejectChanges
-
-`ChangeTracker<T>.RejectChanges()`。現在値をベースラインに戻すメソッド。`IRevertibleChangeTracking` のメンバー。
+ウィンドウクローズモデルで、Presenter (`OnSave` / `OnCancel` / 「閉じる」等) が起点となる方向。基底 `RequestClose(result, status)` / `RequestClose(status)` メソッドで通知する。Pull 方向と同じ `CanClose` ゲートを通る (`CloseReason.Normal`)。
 
 ### Service Locator
 
@@ -236,7 +227,7 @@ DI パターンの 1 つ。`ServiceLocator.Current` (`IServiceProvider`) 経由�
 
 ### StandardActions
 
-`WinformsMVP.MVP.ViewActions.StandardActions` 静的クラス。アプリ横断で使われる標準アクション (`Save`、`Cancel`、`Delete`、`Refresh`、`Ok`、`Reset` 等) を出荷時に提供する。モジュール固有のアクションは自前の静的クラスで `ViewAction.Create(...)` して宣言する。
+`Kibinago.ViewActions.StandardActions` 静的クラス。アプリ横断で使われる標準アクション (`Save`、`Cancel`、`Delete`、`Refresh`、`Ok`、`Reset` 等) を出荷時に提供する。キーは `"Standard."` + メンバー名 (`"Standard.Save"`)。モジュール固有のアクションは自前の静的クラスで `ViewAction.Factory.WithQualifier("Module")` の Factory から宣言する。
 
 ### Supervising Controller
 
@@ -247,6 +238,10 @@ MVP のバリアント。Presenter は **ユースケースロジックのみ** 
 オブジェクト指向の原則。「状態を聞いて分岐する」ではなく「指示を出して任せる」。本フレームワークでは Presenter が View に対して Tell する形が基本。
 
 詳細: [MVP 設計ルール § Rule 7](Design-Rules#rule-7-presenter-メソッドの戻り値を持たせない)
+
+### ValidationState
+
+Presenter の `Validation` プロパティの型。フィールド名 (Model のプロパティ名) ごとの現在の検証エラーを持つ。`Validate(model)` で DataAnnotations を再評価、`SetError` / `ClearError` で Presenter のルールを追加、送信時は `Check(model)` で全エラーを表示、`Reset()` で初期状態に戻す。`FormLevel` はフィールドに属さないエラーのキー。[フォーム入力を検証する](HowTo-Validate-Form-Input) を参照。
 
 ### ViewAction
 
@@ -264,7 +259,7 @@ Presenter 側でアクションをハンドラに振り分けるコンポーネ�
 
 ### ViewActionFactory
 
-`ViewAction.Factory.WithQualifier("Prefix")` で生成する Factory オブジェクト。同じプレフィックスを繰り返したくないときに使う。
+`ViewAction.Factory.WithQualifier("Prefix")` で生成する Factory オブジェクト。画面の Actions クラスの推奨形: プレフィックスを 1 回だけ書き、`Factory.Create(nameof(Save))` でキーを作る。
 
 詳細: [ViewAction システム § ActionKey の定義方針](Reference-ViewAction-System#actionkey-の定義方針)
 
@@ -274,7 +269,7 @@ Presenter 側でアクションをハンドラに振り分けるコンポーネ�
 
 ### WindowLifecycleController
 
-Per-window internal component that owns the entire WinForms close bridge for one Form. Implements `ICloseSink` (Push), bridges `FormClosing` → `CanClose` (Pull), and converges results on `FormClosed`. The only framework component that references `Form` directly. One instance per window; created by `WindowNavigator` (Managed) or `presenter.Connect(...)` (Adopted).
+Per-window internal component that owns the entire WinForms close bridge for one Form. Implements `ICloseSink` (Push), runs the `CanClose` gate in `FormClosing` for every close of an open window (✕ and `RequestClose` alike), handles a `RequestClose` before the window is shown as cancelling the opening, and converges results on `FormClosed`. The only framework component that references `Form` directly. One instance per window; created by `WindowNavigator` (Managed) or `presenter.Connect(...)` (Adopted).
 
 詳細: [Window Closing Model](Concept-Window-Closing-Model)
 

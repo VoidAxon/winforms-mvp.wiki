@@ -1,7 +1,7 @@
 # Dependency Injection
 
 本フレームワークは、レガシーコードから本格的な DI コンテナまで対応できるよう、**3 つの DI パターン** をサポートします。
-さらに `Microsoft.Extensions.DependencyInjection` (M.E.DI) との連携用にオプションパッケージ `WinformsMVP.DependencyInjection` を提供しており、複数プロジェクト構成の大規模アプリでも整理して構成できます。
+さらに `Microsoft.Extensions.DependencyInjection` (M.E.DI) との連携用にオプションパッケージ `Kibinago.DependencyInjection` を提供しており、複数プロジェクト構成の大規模アプリでも整理して構成できます。
 
 > **メインパッケージは `Microsoft.Extensions.DependencyInjection` に依存していません**。BCL の `IServiceProvider` 抽象だけを知っています。M.E.DI 統合は完全にオプトインです。
 
@@ -16,7 +16,7 @@
 - [選び方の指針](#選び方の指針)
 - [従来コードからの移行](#従来コードからの移行)
 - [M.E.DI との統合](#medi-との統合)
-- [複数プロジェクト構成 (`WinformsMVP.DependencyInjection`)](#複数プロジェクト構成-winformsmvpdependencyinjection)
+- [複数プロジェクト構成 (`Kibinago.DependencyInjection`)](#複数プロジェクト構成-kibinagodependencyinjection)
 - [`IPresenterFactory`: 子 Presenter の生成](#ipresenterfactory-子-presenter-の生成)
 - [`IModuleRegistrar`: モジュール単位の登録](#imoduleregistrar-モジュール単位の登録)
 - [完全な Shell プロジェクトの起動](#完全な-shell-プロジェクトの起動)
@@ -48,7 +48,7 @@ public class SimpleDemoPresenter : WindowPresenterBase<ISimpleDemoView>
 |------|----|
 | ✅ ボイラープレートゼロ | 学習コスト最小 |
 | ✅ 既存コードからの段階移行が楽 | コンストラクタを増やさなくて済む |
-| ⚠️ テスト時に `SetServiceProvider` で差し替えが必要 | できなくはない |
+| ⚠️ テスト時に `PresenterTestHost.Start(services, ...)` でフェイクを渡す必要がある | できなくはない |
 | ⚠️ グローバル状態への依存 | テスタブルだが暗黙的 |
 
 **使いどころ**: プロトタイプ、デモ、レガシーコード移行の初期段階、フォーム単位の小規模スクリプト。
@@ -138,7 +138,7 @@ public class OrderProcessorPresenter : WindowPresenterBase<IOrderProcessorView>
 |------|----|
 | ✅ コンストラクタが業務サービスだけで簡潔 | 読みやすい |
 | ✅ Platform サービスへのアクセスが容易 | 短く書ける |
-| ✅ 高いテスタビリティ | モック注入 + `SetServiceProvider` |
+| ✅ 高いテスタビリティ | モック注入 + `PresenterTestHost.Start(services, ...)` |
 | ✅ 可読性が最高 | 推奨 |
 
 **使いどころ**: ほとんどの本番シナリオ。
@@ -261,13 +261,13 @@ private void OnOpenFile()
 
 ## M.E.DI との統合
 
-`Microsoft.Extensions.DependencyInjection` を使った構成にも完全に対応します。**`net48` 専用** (M.E.DI 自体が `netstandard2.0+`)。
+`Microsoft.Extensions.DependencyInjection` を使った構成にも完全に対応します。`Kibinago.DependencyInjection` パッケージ (`net472` / `net10.0-windows`) を参照してください。
 
 ### `Program.cs` での構成
 
 ```csharp
 using Microsoft.Extensions.DependencyInjection;
-using WinformsMVP.DependencyInjection;
+using Kibinago.DependencyInjection;
 
 internal static class Program
 {
@@ -286,26 +286,53 @@ internal static class Program
         var services = new ServiceCollection();
 
         // フレームワークサービスを登録 (TryAdd — ホスト登録が優先される)。
-        services.AddWinformsMVP(viewRegistry);
+        // 別の IViewMappingRegister が登録済みだと InvalidOperationException (そのマッピングが Navigator から見えなくなるため)。
+        services.AddKibinago(viewRegistry);
 
-        // 業務サービス
+        // 業務サービス (Scoped は IPresenterFactory で生成した Presenter ごと = ウィンドウごとに 1 つ)
         services.AddScoped<IUserRepository, UserRepository>();
         services.AddScoped<IOrderService, OrderService>();
 
         // Presenter
+        services.AddTransient<MainPresenter>();
         services.AddTransient<UserEditorPresenter>();
         services.AddTransient<OrderProcessorPresenter>();
 
         var provider = services.BuildServiceProvider();
 
         // 3. ServiceLocator にプロバイダを登録 — presenter 便利プロパティはここから解決される
-        provider.UseWinformsMVP();
+        provider.UseKibinago();
 
-        // 4. メインウィンドウ
-        Application.Run(new MainForm(provider));
+        // 4. メインウィンドウ: テンプレートと同じ形 (Form を作り、コンテナから取った Presenter を Connect)
+        var mainForm = new MainForm();
+        provider.GetRequiredService<MainPresenter>().Connect(mainForm);
+        Application.Run(mainForm);
+        provider.Dispose();   // M.E.DI のコンテナは作った側で破棄する
     }
 }
 ```
+
+### フレームワークのカスタマイズ (`AddKibinago(viewRegistry, mvp => ...)`)
+
+ダイアログの見た目・トーストの既定値・変更追跡エンジン・ロギング・グローバルミドルウェアなどは、
+`AddKibinago` の第 3 引数で設定します。`MvpApplication.Configure(framework: ...)` (M.E.DI なし) と
+**同じビルダー (`KibinagoBuilder`)・同じ既定値** です。
+
+```csharp
+services.AddKibinago(viewRegistry, mvp =>
+{
+    mvp.Messages.UseDialogs(new CompanyStyleDialogBackend());
+    mvp.Toasts.Duration = 4500;
+    mvp.ChangeTracking.UseComparer(new CompareNetObjectsComparer());
+    mvp.Actions.StrictValidation();
+});
+```
+
+- フレームワークの登録はすべて `TryAdd` です。`AddKibinago` の**前**にホストが登録したサービスは `mvp.` の選択より優先され、**後**に登録したものは M.E.DI の「最後の登録が勝つ」規則で優先されます。つまり直接登録 > `mvp.` の選択 > 組み込み既定値。
+- ホストが直接登録したオプションオブジェクト (例 `ToastHostOptions`) は `mvp.` で組み立てたものを丸ごと置き換えます (値のマージはしません)。
+- `IEventAggregator` やトーストサービスなどはシングルトンとして登録され、コンテナの破棄時に破棄されます (アプリ終了時に `provider.Dispose()` を呼んでください。`MvpApplication.Shutdown()` は代入されたコンテナを破棄しません)。
+
+`mvp.` で設定できる項目の一覧は [HowTo: フレームワークをカスタマイズする](HowTo-Customize-Framework) を参照してください。
 
 ### `MainForm` でのコンテナ利用
 
@@ -340,9 +367,9 @@ public class MainForm : Form
 
 ---
 
-## 複数プロジェクト構成 (`WinformsMVP.DependencyInjection`)
+## 複数プロジェクト構成 (`Kibinago.DependencyInjection`)
 
-複数の UI プロジェクトを持つ大規模ソリューションでは、オプションパッケージ **`WinformsMVP.DependencyInjection`** が `Microsoft.Extensions.DependencyInjection` と本フレームワークを綺麗に統合します。
+複数の UI プロジェクトを持つ大規模ソリューションでは、オプションパッケージ **`Kibinago.DependencyInjection`** が `Microsoft.Extensions.DependencyInjection` と本フレームワークを綺麗に統合します。
 
 メインパッケージ自体は BCL の `IServiceProvider` 抽象だけを知っているので、レガシーなプロジェクトはこの拡張を採用しない選択ができます。
 
@@ -405,9 +432,9 @@ public class MainPresenter : WindowPresenterBase<IMainView>
 
 ### 内部実装: `ServiceProviderPresenterFactory`
 
-`IPresenterFactory` の既定実装は `ServiceProviderPresenterFactory` (`WinformsMVP.DependencyInjection` パッケージ) で、`AddWinformsMVP()` を呼ぶと自動的に DI コンテナに登録されます。
+`IPresenterFactory` の既定実装は `ServiceProviderPresenterFactory` (`Kibinago.DependencyInjection` パッケージ) で、`AddKibinago()` を呼ぶと自動的に DI コンテナに登録されます。
 
-実装は単純です:
+実装 (要約):
 
 ```csharp
 public class ServiceProviderPresenterFactory : IPresenterFactory
@@ -416,17 +443,47 @@ public class ServiceProviderPresenterFactory : IPresenterFactory
 
     public ServiceProviderPresenterFactory(IServiceProvider serviceProvider)
     {
-        _serviceProvider = serviceProvider;
+        _serviceProvider = serviceProvider ?? throw new ArgumentNullException(nameof(serviceProvider));
     }
 
     public TPresenter Create<TPresenter>() where TPresenter : IPresenter
-        => _serviceProvider.GetRequiredService<TPresenter>();
+    {
+        // IPresenterResourceOwner (internal) = フレームワークの Presenter 基底。
+        // それ以外の Presenter やスコープ非対応のプロバイダなら従来どおりルートから解決
+        var scopeFactory = _serviceProvider.GetService<IServiceScopeFactory>();
+        if (scopeFactory == null || !typeof(IPresenterResourceOwner).IsAssignableFrom(typeof(TPresenter)))
+            return _serviceProvider.GetRequiredService<TPresenter>();
+
+        // Presenter ごとに専用スコープ — Presenter の Dispose と一緒に破棄される
+        var scope = scopeFactory.CreateScope();
+        try
+        {
+            var presenter = scope.ServiceProvider.GetRequiredService<TPresenter>();
+            // フレームワークサービス (Messages, Logger, ...) も同じスコープから解決させる
+            if (presenter is IPresenterServicesBinding binding)
+                binding.BindServices(scope.ServiceProvider);
+            ((IPresenterResourceOwner)presenter).OwnUntilDisposed(scope);
+            return presenter;
+        }
+        catch
+        {
+            scope.Dispose();
+            throw;
+        }
+    }
 }
 ```
 
-`GetRequiredService<T>()` を呼ぶだけなので、Presenter のコンストラクタ依存は **コンテナの通常の解決ルール** にそのまま乗ります。未登録の Presenter を要求すると `InvalidOperationException` がスローされる、という M.E.DI の標準セマンティクスをそのまま継承します。
+各 Presenter は **専用の `IServiceScope`** から解決され、スコープは Presenter の破棄 (ウィンドウを閉じたとき等) と一緒に破棄されます。そのため:
 
-カスタム Factory を使いたい場合は、`AddWinformsMVP()` を呼ぶ **前** に独自の `IPresenterFactory` を登録すれば、`TryAdd` セマンティクスにより上書きされません。
+- **Scoped サービスは Presenter (ウィンドウ) 単位** になります。同じウィンドウの Presenter 内では共有され、別ウィンドウとは共有されません。
+- ルートコンテナが transient な Presenter (とその View・transient 依存) を終了まで保持し続けることがなくなります (以前はルートから解決していたため、`IDisposable` な Presenter が溜まり続けていました)。
+- Presenter の **フレームワークサービス** (`Messages` / `Navigator` / `Toasts` / `Dialogs` / `Logger` / `Services` / `TrackChanges` の設定) も **同じスコープ** から解決されます (`ServiceLocator.Current` ではありません)。コンストラクタで受け取ったサービスと便利プロパティが同じインスタンスになり、Scoped で登録したフレームワークサービスもウィンドウごとになります。フレームワークサービスはコンテナに登録しておきます (`AddKibinago`)。登録がなければ、アクセスしたとき (View のアタッチ時の `Logger` など) に例外になり、`ServiceLocator.Current` には戻りません。
+- コンストラクタで便利プロパティ (`Messages` など) を使う Presenter は、`Create` が `InvalidOperationException` で拒否します (スコープを結びつける前に別のプロバイダから解決してしまうため)。`OnViewAttached` / `OnInitialize` で使うか、そのサービスをコンストラクタで受け取ってください。
+
+Presenter のコンストラクタ依存は **コンテナの通常の解決ルール** にそのまま乗ります。未登録の Presenter を要求すると `InvalidOperationException` がスローされる、という M.E.DI の標準セマンティクスをそのまま継承します。
+
+カスタム Factory を使いたい場合は、`AddKibinago()` を呼ぶ **前** に独自の `IPresenterFactory` を登録すれば、`TryAdd` セマンティクスにより上書きされません。
 
 ---
 
@@ -440,8 +497,8 @@ public class ServiceProviderPresenterFactory : IPresenterFactory
 
 | インターフェイス | 名前空間 | パッケージ | 持つメソッド | 使うべき場面 |
 |---|---|---|---|---|
-| `IViewModuleRegistrar` | `WinformsMVP.Modules` | コア (`WinformsMVP`) | `RegisterViews()` のみ | DI を使わないプロジェクト、または DI ありアプリの中の DI 不要なレガシーモジュール |
-| `IModuleRegistrar` | `WinformsMVP.DependencyInjection` | DI パッケージ | `RegisterViews()` + `RegisterServices()` | M.E.DI で Service・Presenter を登録するモジュール |
+| `IViewModuleRegistrar` | `Kibinago.Services` | コア (`Kibinago`) | `RegisterViews()` のみ | DI を使わないプロジェクト、または DI ありアプリの中の DI 不要なレガシーモジュール |
+| `IModuleRegistrar` | `Kibinago.DependencyInjection` | DI パッケージ | `RegisterViews()` + `RegisterServices()` | M.E.DI で Service・Presenter を登録するモジュール |
 
 `IModuleRegistrar` は **`IViewModuleRegistrar` を継承** しています (`interface IModuleRegistrar : IViewModuleRegistrar`)。つまり「DI ありモジュール」は自動的に「View 専用モジュール」としても扱え、Shell プロジェクトは登録時にどちらの型でも受け取れます。
 
@@ -491,43 +548,57 @@ internal static class Program
 
         // 3. フレームワーク自身のサービスを登録 (IPresenterFactory, IMessageService 等)。
         //    TryAdd セマンティクスなので、前述のモジュール登録が優先される。
-        services.AddWinformsMVP(viewRegistry);
+        services.AddKibinago(viewRegistry);
 
         // 4. Register the logger bridge before building the provider.
-        //    Plain AddSingleton overrides AddWinformsMVP's TryAddSingleton regardless of order,
+        //    Plain AddSingleton overrides AddKibinago's TryAddSingleton regardless of order,
         //    but the registration must happen before BuildServiceProvider().
         var loggerFactory = LoggerFactory.Create(b => b.AddDebug());
-        services.AddSingleton<WinformsMVP.Logging.ILoggerFactory>(
+        services.AddSingleton<Kibinago.Logging.ILoggerFactory>(
             loggerFactory.AsFrameworkLoggerFactory());
 
         // 5. プロバイダを構築して ServiceLocator に結ぶ
         var provider = services.BuildServiceProvider();
-        provider.UseWinformsMVP();   // ServiceLocator.Current = provider
+        provider.UseKibinago();   // ServiceLocator.Current = provider
 
-        // 5. ルート Presenter をコンテナから取得して起動
-        var mainPresenter = provider.GetRequiredService<MainShellPresenter>();
-        provider.GetRequiredService<IWindowNavigator>().ShowWindow(mainPresenter);
-
-        Application.Run();
+        // 6. メインウィンドウ: ルート Presenter をコンテナから取得して Connect (テンプレートと同じ形)
+        var shell = new MainShellForm();
+        provider.GetRequiredService<MainShellPresenter>().Connect(shell);
+        Application.Run(shell);
+        provider.Dispose();
     }
 }
 ```
 
-> ⚠️ **`AsFrameworkLoggerFactory()` はフレームワーク同梱のメソッドではありません。** コアパッケージは `Microsoft.Extensions.Logging` に依存しない設計なので、`WinformsMVP.DependencyInjection` もログ用アダプタを含みません (依存は `Microsoft.Extensions.DependencyInjection.Abstractions` のみ)。M.E.L. の `ILoggerFactory` を框架の `WinformsMVP.Logging.ILoggerFactory` に橋渡しするには、~30 行のアダプタを自分で書きます (**net48 専用**)。実装例は `samples/MultiProjectDemo.Shell/Logging/MicrosoftLoggingExtensions.cs` と [Logging リファレンス](Reference-Logging) を参照。ログが不要なら `NullLoggerFactory` が自動で使われます。
+> ⚠️ **`AsFrameworkLoggerFactory()` はフレームワーク同梱のメソッドではありません。** コアパッケージは `Microsoft.Extensions.Logging` に依存しない設計なので、`Kibinago.DependencyInjection` もログ用アダプタを含みません (依存は `Microsoft.Extensions.DependencyInjection.Abstractions` のみ)。M.E.L. の `ILoggerFactory` をフレームワークの `Kibinago.Logging.ILoggerFactory` に橋渡しするには、~30 行のアダプタを自分で書きます (全ターゲットで利用可)。実装例は [`samples/MultiProjectDemo.Shell/Logging/MicrosoftLoggingExtensions.cs`](https://github.com/VoidAxon/winforms-mvp/blob/master/samples/MultiProjectDemo.Shell/Logging/MicrosoftLoggingExtensions.cs) と [Logging リファレンス](Reference-Logging) を参照。ログが不要なら `NullLoggerFactory` が自動で使われます。直接登録の代わりに `services.AddKibinago(viewRegistry, mvp => mvp.Logging.Use(loggerFactory.AsFrameworkLoggerFactory()))` と書くこともできます。
 
 ### グローバル Dispatcher ミドルウェアの設定 (`IDispatcherConfigurer`)
 
 サービスプロバイダに **`IDispatcherConfigurer`** を登録すると、すべての Presenter の `ViewActionDispatcher` に対して共通のミドルウェアを設定できます。`ActionDispatcherConfigurer` を使うとクラスなしで記述できます。
 
+起動時の設定ブロックでは `mvp.Actions.Configure(...)` が 1 つの `IDispatcherConfigurer` として登録されます (推奨):
+
 ```csharp
-// ServiceLocator.Configure を使う場合 (M.E.DI なし)
-ServiceLocator.Configure(reg => reg.RegisterInstance<IDispatcherConfigurer>(
+// M.E.DI なし
+MvpApplication.Configure(framework: mvp => mvp.Actions
+    .Configure(d => d.Use(new AuditMiddleware(auditSink, () => CurrentUser.Name)))
+    .StrictValidation());   // Debug ビルドで配線ミスを例外にしたい場合
+
+// M.E.DI
+services.AddKibinago(viewRegistry, mvp => mvp.Actions.Configure(d => d.Use(...)));
+```
+
+`IDispatcherConfigurer` を直接登録することもできます:
+
+```csharp
+// M.E.DI なしの場合
+MvpApplication.Configure(services: reg => reg.RegisterInstance<IDispatcherConfigurer>(
     new ActionDispatcherConfigurer(d => d
         .Use(new AuditMiddleware(auditSink, () => CurrentUser.Name))
         .Use(new AuthorizationMiddleware(currentUser))
         .Use(new ErrorDialogMiddleware(messages, dispatchLogger)))));
 
-// M.E.DI の場合 — AddWinformsMVP の前後どちらでも可
+// M.E.DI の場合 — AddKibinago の前後どちらでも可
 services.AddSingleton<IDispatcherConfigurer>(
     new ActionDispatcherConfigurer(d => d.Use(...)));
 ```
@@ -536,9 +607,9 @@ services.AddSingleton<IDispatcherConfigurer>(
 
 詳細・実装方法は [ViewAction システム > ミドルウェアパイプライン](Reference-ViewAction-System#ミドルウェアパイプライン) を参照してください。
 
-### レガシープロジェクトの起動 (DI なし)
+### DI コンテナなしの起動
 
-`ServiceLocator.Configure` を使い、フルコンテナなしでサービスを差し替えます。
+テンプレート (`dotnet new kibinago`) が生成する形がそのまま推奨です。業務サービスは `Program` で 1 回作り、Presenter のコンストラクタに渡します。メイン Presenter は、自分が開くウィンドウの Presenter にそれを渡します ([はじめに § 業務サービスを Presenter に渡す](Getting-Started#6-業務サービスを-presenter-に渡す-di-なし))。
 
 ```csharp
 internal static class Program
@@ -549,23 +620,29 @@ internal static class Program
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
 
-        var viewRegistry = new ViewMappingRegister();
-        viewRegistry.RegisterFromAssembly(Assembly.GetExecutingAssembly());
+        MvpApplication.Configure();   // フレームワークの既定サービス (framework: / services: で差し替え)
+        ServiceLocator.Current.Resolve<IViewMappingRegister>()
+            .RegisterFromAssembly(typeof(Program).Assembly);
 
-        // Built-in DefaultServiceProvider に View レジストリを上書きして登録する。
-        ServiceLocator.Configure(reg =>
-        {
-            reg.RegisterInstance<IViewMappingRegister>(viewRegistry);
-            // 必要なら他のサービスも reg.RegisterInstance<T>(...) で上書き可能。
-        });
+        var orders = new SqlOrderRepository(connectionString);   // 業務サービス
 
-        var mainPresenter = new MainShellPresenter();
-        ServiceLocator.Current.Resolve<IWindowNavigator>().ShowWindow(mainPresenter);
-
-        Application.Run();
+        var mainForm = new MainForm();
+        new MainPresenter(orders).Connect(mainForm);
+        MvpApplication.Run(mainForm);   // メインフォームが閉じたらサービスを破棄
     }
 }
 ```
+
+フレームワーク自体も調整する場合は、`ServiceLocator.Configure` の代わりに `MvpApplication.Configure` を使うと
+フレームワークの設定と業務サービスの登録を 1 回の呼び出しにまとめられます (`services:` で直接登録したものが `framework:` の選択より優先)。
+
+```csharp
+MvpApplication.Configure(
+    framework: mvp => mvp.Messages.DefaultCaption = "Contoso CRM",
+    services: reg => reg.RegisterInstance<IViewMappingRegister>(viewRegistry));
+```
+
+`ServiceLocator.Configure` / `MvpApplication.Configure` で作ったプロバイダはフレームワークの所有で、置き換えや `ServiceLocator.Reset()` の際に破棄されます (自分のファクトリが生成したシングルトンを破棄し、`RegisterInstance` したインスタンスは破棄しません)。`ServiceLocator.Current` に代入したプロバイダ (例 `UseKibinago()`) は破棄されません。
 
 ---
 
@@ -583,7 +660,7 @@ internal static class Program
 
 **推奨しません**。`WithServiceProvider(...)` でレジストリにコンテナをブリッジしてください。レジストリの明示登録が常に優先されます。
 
-### 「レガシープロジェクトは `WinformsMVP.DependencyInjection` に依存すべき?」
+### 「レガシープロジェクトは `Kibinago.DependencyInjection` に依存すべき?」
 
 **いいえ**。このパッケージはまさにそういうレガシープロジェクトが依存しなくて済むために存在します。
 
@@ -592,9 +669,10 @@ internal static class Program
 ## 関連ページ
 
 - [Platform Services](Reference-Platform-Services) — Presenter 便利プロパティが解決するサービス群
+- [HowTo: フレームワークをカスタマイズする](HowTo-Customize-Framework) — `mvp.` で設定できる項目と優先順位
 - [WindowNavigator](Reference-WindowNavigator) — `IPresenterFactory` と Navigator パラメータの分離
 - [ViewMappingRegister](Reference-ViewMappingRegister) — View 解決層の詳細
 - [HowTo: 従来の WinForms から移行する](HowTo-Migrate-From-Legacy-WinForms) — 段階的なリファクタリング
 - サンプル:
-  - `samples/MultiProjectDemo.Shell/Program.cs` — 完全な多プロジェクト構成
-  - `samples/MultiProjectDemo.UserModule/UserModuleRegistrar.cs` — モジュール登録の実例
+  - [`samples/MultiProjectDemo.Shell/Program.cs`](https://github.com/VoidAxon/winforms-mvp/blob/master/samples/MultiProjectDemo.Shell/Program.cs) — 完全な多プロジェクト構成
+  - [`samples/MultiProjectDemo.UserModule/UserModuleRegistrar.cs`](https://github.com/VoidAxon/winforms-mvp/blob/master/samples/MultiProjectDemo.UserModule/UserModuleRegistrar.cs) — モジュール登録の実例

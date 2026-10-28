@@ -138,9 +138,146 @@ public class OrderSummaryPresenter : ControlPresenterBase<IOrderSummaryView>
 - ✅ ビジネスルールを Model に集約できる
 - ✅ テストが楽 (Model をモックすればよい)
 - ❌ Model の抽象化が必要
-- ❌ Model インスタンスを DI コンテナで共有する必要がある
+- ❌ Model インスタンスを共有する仕組みが必要 (アプリ全体なら DI、画面単位ならパラメータ — 下記)
 
-完全なサンプルは `samples/WinformsMVP.Samples/ComplexInteractionDemo_ServiceBased/` 参照。
+完全なサンプルは [`samples/Kibinago.Samples/ComplexInteractionDemo_ServiceBased/`](https://github.com/VoidAxon/winforms-mvp/tree/master/samples/Kibinago.Samples/ComplexInteractionDemo_ServiceBased) 参照。
+
+### ウィンドウ単位の共有 Model (1 画面の中のパネル同士)
+
+上の例は Model を DI で共有します (アプリに 1 つ)。**同じ画面を複数同時に開ける編集画面**では、共有するのは「その画面で編集中の入力」です。これはウィンドウごとに 1 つ作り、パラメータで渡します。
+
+典型例: 編集画面の一部を UserControl + Presenter に分けた (顧客パネル、連絡先パネル)。親 Presenter は保存と検証、各パネルは自分の入力欄を担当し、**パネル同士・親子は互いを呼ばず、同じ入力 Model だけを見る**。
+
+```csharp
+// 編集中の入力 (ウィンドウごとに 1 つ)。変更はメソッド経由、変更後に PropertyChanged
+public sealed class OrderEditInput : NotifyingObject
+{
+    private int? _customerId;
+    private readonly List<Contact> _contacts = new List<Contact>();
+
+    public int? CustomerId
+    {
+        get => _customerId;
+        set => SetProperty(ref _customerId, value);
+    }
+
+    // 外からは読み取り専用。変更は下のメソッドだけ → 「誰が・いつ通知するか」がコードに書かれる
+    public IReadOnlyList<Contact> Contacts => _contacts;
+
+    public void AddContact(Contact contact)
+    {
+        _contacts.Add(contact);
+        OnPropertyChanged(nameof(Contacts));
+    }
+
+    public void RemoveContact(Contact contact)
+    {
+        if (_contacts.Remove(contact)) OnPropertyChanged(nameof(Contacts));
+    }
+}
+
+// 顧客パネル: 入力を変更する (「顧客を連絡先にも追加」ボタン)
+public sealed class CustomerPanelPresenter : ControlPresenterBase<ICustomerPanelView, OrderEditInput>
+{
+    private OrderEditInput _input;
+
+    protected override void OnInitialize(OrderEditInput input) => _input = input;
+
+    private void OnCopyToContacts() => _input.AddContact(View.SelectedCustomerAsContact);
+}
+
+// 連絡先パネル: 入力の変化を購読して表示し直す
+public sealed class ContactsPanelPresenter : ControlPresenterBase<IContactsPanelView, OrderEditInput>
+{
+    private OrderEditInput _input;
+
+    protected override void OnInitialize(OrderEditInput input)
+    {
+        _input = input;
+        _input.PropertyChanged += OnInputChanged;
+        Disposable.Create(() => _input.PropertyChanged -= OnInputChanged).DisposeWith(Disposables);
+        View.Contacts = _input.Contacts;
+    }
+
+    private void OnInputChanged(object sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(OrderEditInput.Contacts)) View.Contacts = _input.Contacts;
+    }
+}
+```
+
+親 Presenter も同じ入力を購読し、変化のたびに検証し直します (`Validation.Validate(_input)`)。未保存の判定は `TrackChanges(_input)` で入力そのものを追跡します — どのパネルが変更しても同じように dirty になります。
+
+**決まりごと:**
+
+- **入力はウィンドウごとに新しく作る。** DI のシングルトンにしない (同じ画面を 2 つ開くと入力を共有してしまう)。
+- **パネルにはパラメータで渡す** (`ControlPresenterBase<TView, TParam>`)。実行時のデータなのでコンストラクタには入れない — コンストラクタは業務サービス (DI) 用。
+- **変更はメソッド経由、通知は Model が出す。** コレクションは `IReadOnlyList` で公開し、`Add…` / `Remove…` が `PropertyChanged` を出す。`ObservableCollection` を外に出すと、どこからでも変更でき、通知の粒度も呼び出し側次第になる。
+- **購読は `Disposables` で解除する。** パネルは画面より先に破棄されることがある (タブの差し替えなど)。
+- **EventAggregator は使わない。** アプリ全体で 1 つなので、同じ画面を 2 つ開くと画面 A の操作が画面 B のパネルにも届く。
+- **パネル同士・親子でメソッドを呼び合わない。** 「パネル B を更新して」と頼むのではなく、Model を変更する。受け手は Model の変化だけを見る。
+
+#### キーごとの値 (明細・動的な項目)
+
+値が「ID → 値」の形 (アンケートの回答、実行時に作る入力項目) で、各パネルが自分のキーだけを見るときは、`PropertyChanged` の名前にキーを入れます:
+
+- **1 つのキーの変化:** `"Answer[12]"` — データバインディングのインデクサーの約定 (`Item[]`) にならう。名前を作るメソッドを Model に 1 つ置き、発行側も購読側も同じものを使う。
+- **全部の変化** (読み込み直し、クリア): 空の名前 (`string.Empty`)。WinForms / WPF のバインディングでも「すべてのプロパティ」の意味。
+- **購読側は判定メソッドで絞る:** 自分のキーか、全部か。
+
+```csharp
+public sealed class SurveyInput : NotifyingObject
+{
+    private readonly Dictionary<int, string> _answers = new Dictionary<int, string>();
+
+    public static string AnswerProperty(int questionId) => "Answer[" + questionId + "]";
+
+    /// <summary>この通知が questionId の値に関係するか (そのキー、または全部)。</summary>
+    public static bool Concerns(string propertyName, int questionId)
+        => string.IsNullOrEmpty(propertyName) || propertyName == AnswerProperty(questionId);
+
+    public string GetAnswer(int questionId) => _answers.TryGetValue(questionId, out var a) ? a : "";
+
+    public void SetAnswer(int questionId, string answer)
+    {
+        if (GetAnswer(questionId) == (answer ?? "")) return;
+        if (string.IsNullOrEmpty(answer)) _answers.Remove(questionId);   // 空は持たない: 入力して消した = 未変更
+        else _answers[questionId] = answer;
+        OnPropertyChanged(AnswerProperty(questionId));
+    }
+
+    public void Load(IEnumerable<KeyValuePair<int, string>> answers)
+    {
+        _answers.Clear();
+        foreach (var a in answers) if (!string.IsNullOrEmpty(a.Value)) _answers[a.Key] = a.Value;
+        OnPropertyChanged(string.Empty);                                   // 全部
+    }
+}
+
+// 各項目のパネル
+private void OnInputChanged(object sender, PropertyChangedEventArgs e)
+{
+    if (SurveyInput.Concerns(e.PropertyName, _questionId)) View.Answer = _input.GetAnswer(_questionId);
+}
+```
+
+同じ名前を検証の項目名にも使えます (`Validation.SetError(SurveyInput.AnswerProperty(id), "...")`)。項目がモデルのプロパティではないので、送信失敗時の「最初のエラー」は画面の順を渡して決めます — [HowTo: フォーム入力の検証](HowTo-Validate-Form-Input) の `ErrorsInOrder(params fieldOrder)` を参照。
+
+この形は Martin Fowler が [GUI Architectures](https://martinfowler.com/eaaDev/uiArchs.html) で説明している *Observer Synchronization* (各画面が共有ドメインオブジェクトを観察して同期する) と同じ考え方です。パネルの Presenter は親 Presenter が `AttachChild(new CustomerPanelPresenter(deps), View.CustomerPanel, _input)` で組み立てます (親 View は子 View のインターフェイスを公開し、依存は親のコンストラクタから来る) — [HowTo: マスター/詳細](HowTo-Implement-Master-Detail#組み立て-親-presenter-が子を所有する) を参照。テストでは 2 つのパネルの Presenter を同じ入力に接続し、片方の操作でもう片方の表示が変わることを確認します:
+
+```csharp
+var input = new OrderEditInput();
+var customerView = new FakeCustomerPanelView();
+var contactsView = new FakeContactsPanelView();
+using (PresenterTestHost.Start(fakes.Provider, new CustomerPanelPresenter(), customerView, input))
+using (PresenterTestHost.Start(fakes.Provider, new ContactsPanelPresenter(), contactsView, input))
+{
+    customerView.SelectedCustomerAsContact = new Contact("Alice");
+    customerView.Binder.Dispatch(CustomerPanelActions.CopyToContacts);
+
+    Assert.Equal("Alice", Assert.Single(contactsView.Contacts).Name);
+}
+```
 
 ---
 
@@ -177,7 +314,7 @@ public class UserListPresenter : WindowPresenterBase<IUserListView>
 {
     protected override void OnViewAttached()
     {
-        // ハンドラはインスタンスメソッドで渡す（this をキャプチャするラムダは弱参照下で静かに失効する）
+        // 購読はトークンを Dispose するまで有効 (ラムダでも可)。
         // 解除は Disposables バッグに登録するだけ — Cleanup の override は不要
         _eventAggregator.Subscribe<UserLoggedOutNotification>(OnUserLoggedOut)
             .DisposeWith(Disposables);
@@ -195,7 +332,7 @@ public class UserListPresenter : WindowPresenterBase<IUserListView>
 
 - ✅ Presenter 間の結合ゼロ
 - ✅ UI スレッドへの自動マーシャリング (バックグラウンドから発行可能)
-- ✅ 弱参照で自動クリーンアップ
+- ✅ `.DisposeWith(Disposables)` で Presenter と一緒に自動解除 (トークンを捨てると MVP017 警告)
 - ❌ 「誰がそれに反応するか」が見えにくい
 - ❌ デバッグでフロー追跡が大変
 - ❌ ステート管理には不向き
@@ -212,7 +349,7 @@ _orderModel.AddProduct(product);                          // Model がステー�
 _eventAggregator.Publish(new ProductAddedNotification(...)); // 他モジュールへの通知だけ pub/sub
 ```
 
-詳細は [EventAggregator](Reference-EventAggregator) を参照。完全サンプルは `samples/WinformsMVP.Samples/ComplexInteractionDemo_EventBased/`。
+詳細は [EventAggregator](Reference-EventAggregator) を参照。完全サンプルは [`samples/Kibinago.Samples/ComplexInteractionDemo_EventBased/`](https://github.com/VoidAxon/winforms-mvp/tree/master/samples/Kibinago.Samples/ComplexInteractionDemo_EventBased)。
 
 ---
 
@@ -263,39 +400,35 @@ Navigator.ShowWindow<DocumentPresenter, EditResult>(
 
 ### こんなときに (厳密な 4 条件、すべて満たすこと)
 
-- ✅ 親 Form/UserControl が子 UserControl を **コンポジション関係で所有** している
+- ✅ 親 Presenter が子 Presenter を **コンポジション関係で所有** している (`AttachChild`)
 - ✅ 子に対する操作が **1〜2 個の狭く特定的なコマンド** で完結する (`Reset()`, `Refresh()`, `ClearSelection()` のような局所的なもの)
 - ✅ **第三の Presenter が同じ操作・状態に関心を持つ可能性がない**
 - ✅ 子の **内部状態を問い合わせる必要がない** (コマンド一方向のみ。クエリが必要なら Model の責務)
 
 ### 例: データソース切替時に検索パネルをリセットする
 
-「データソース切替で検索条件をリセット」— 一回的・狭い・他に関係者がいないコマンドの例。**子の生成と所有は composition root (親 Form) が行い**、親 Presenter は子を `internal` の seam 経由で受け取ります（親 View に子コントロール/子 View を生やさない）。
+「データソース切替で検索条件をリセット」— 一回的・狭い・他に関係者がいないコマンドの例。**子は親 Presenter が `AttachChild` で所有し**、親 View は子 View のインターフェイスだけを公開します（コントロールではない）。所有していることが前提だから、親から子への狭いコマンドが成り立ちます。
 
 ```csharp
-// composition root: 親 Form が両方を生成して結線する
-public partial class MainForm : Form, IMainView
+public interface IMainView : IWindowView
 {
-    private readonly MainPresenter _main;
-
-    public MainForm()
-    {
-        InitializeComponent();
-
-        var search = new SearchPanelPresenter();
-        search.Connect(_searchPanelControl);   // 子はデザイナー上のコントロール。Form が所有
-
-        _main = new MainPresenter(search);      // 親へは子 Presenter を内部 seam で渡す
-        _main.Connect(this);
-    }
+    ISearchPanelView SearchPanel { get; }   // 子 View のインターフェイス (Form はデザイナー上の UserControl を返す)
+    event EventHandler DataSourceChanged;
 }
 
 public class MainPresenter : WindowPresenterBase<IMainView>
 {
     // 親が子を保持する = 結合あり。だから「最終手段」かつ狭い 4 条件付き。
-    private readonly SearchPanelPresenter _search;
+    private SearchPanelPresenter _search;
 
-    public MainPresenter(SearchPanelPresenter search) => _search = search;
+    protected override void OnViewAttached()
+        => SubscribeViewEvent(h => View.DataSourceChanged += h, h => View.DataSourceChanged -= h, OnDataSourceChanged);
+
+    protected override void OnInitialize()
+    {
+        _search = new SearchPanelPresenter();
+        AttachChild(_search, View.SearchPanel);   // 親が所有: 親と一緒に破棄される
+    }
 
     private void OnDataSourceChanged()
     {
@@ -471,8 +604,7 @@ public class MyForm : Form, IMyView
 > | 例 | 種別 | 可否 |
 > |---|---|---|
 > | `private MyPresenter _presenter;` | フィールド保持 | ✅ |
-> | `_presenter.AttachView(this);` | ライフサイクル | ✅ |
-> | `_presenter.Initialize();` | ライフサイクル | ✅ |
+> | `_presenter.Connect(this);` | ライフサイクル (アタッチ + 初期化 + 破棄の連動) | ✅ |
 > | `_presenter.Dispose();` | ライフサイクル | ✅ |
 >
 > 規則が真に禁じているのは **View から Presenter の業務メソッド (use-case メソッド) を能動的に呼ぶ** ことです:
@@ -494,7 +626,7 @@ public class MyForm : Form, IMyView
 - [Presenter 基底クラス](Reference-Presenter-Base-Classes) — 公開 API ガイドライン (ルール 16・17)
 - [WindowNavigator](Reference-WindowNavigator) — Modal / Non-Modal の戻り値・コールバック
 - [MVP パターンとは](Concept-MVP-Pattern) — 鉄則 3 (依存方向)
-- [連鎖選択 (カスケード) を扱う](HowTo-Handle-Cascading-Selection) — 主従/N 段連鎖を `ISelectionStore<T>` + `Cascade` で
+- [連鎖選択 (カスケード) を扱う](HowTo-Handle-Cascading-Selection) — 主従/N 段連鎖を `ISelection<T>` + `Cascade` で
 - サンプル:
-  - `samples/WinformsMVP.Samples/ComplexInteractionDemo_ServiceBased/` — Model ベース
-  - `samples/WinformsMVP.Samples/ComplexInteractionDemo_EventBased/` — EventAggregator ベース
+  - [`samples/Kibinago.Samples/ComplexInteractionDemo_ServiceBased/`](https://github.com/VoidAxon/winforms-mvp/tree/master/samples/Kibinago.Samples/ComplexInteractionDemo_ServiceBased) — Model ベース
+  - [`samples/Kibinago.Samples/ComplexInteractionDemo_EventBased/`](https://github.com/VoidAxon/winforms-mvp/tree/master/samples/Kibinago.Samples/ComplexInteractionDemo_EventBased) — EventAggregator ベース

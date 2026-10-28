@@ -34,13 +34,13 @@ A. 以下の順番がおすすめです。
 A. 状況次第です。新規プロジェクトで自由に選べるなら WPF / Avalonia / MAUI も候補ですが、以下のようなケースでは WinForms + 本フレームワークが選択肢になります。
 
 - 既存の WinForms 資産を活かしながら近代化したい
-- `net40` / `net48` ターゲットが必要
+- .NET Framework 4.7.2 以降 / .NET 10 (Windows) で WinForms を使い続けたい
 - デザイナ機能 (フォームデザイナでのドラッグ&ドロップ) を維持したい
 - WPF/Avalonia の学習コストを避けたい
 
 ### Q. このフレームワークは何 KB ですか?
 
-A. メインパッケージ (`WinformsMVP`) は **外部依存ゼロ**、コア DLL は ~100 KB 程度です。`net40` と `net48` をマルチターゲットしています。
+A. `Kibinago.Core` (`netstandard2.0`) と `Kibinago` (`net472` / `net10.0-windows`) の 2 つの DLL で構成され、小さなライブラリです。外部依存は Core の `System.ComponentModel.Annotations` (netstandard2.0 に DataAnnotations が無いため) のみで、Kibinago は Core に依存します。
 
 ---
 
@@ -55,9 +55,28 @@ A. View が `Form` なら `WindowPresenterBase`、`UserControl` なら `ControlP
 
 A. いいえ。`MessageBox.Show()` は WinForms 型なので、[MVP の鉄則 2](Concept-MVP-Pattern#3-つの鉄則-three-iron-rules) に違反します。代わりに `Messages.ShowInfo()` 等を使ってください。
 
+### Q. `ConfirmYesNoAsync` のような非同期版はないのですか?
+
+A. ありません。同期版でもダイアログ表示中はモーダルループが UI のメッセージを処理するので、再描画などのために非同期版が必要というわけではないからです。非同期版には「呼び出し元を同期的に待たせず、ほかの非同期処理と組み合わせられる」という利点がありますが、このフレームワークでは同期版を選んでいます (理由は下記)。
+
+UI スレッドから呼んだときの違い:
+
+| | 同期 (`Messages.ConfirmYesNo`) | 非同期 (例: `await form.ShowDialogAsync()`。.NET 9 では実験的 API〔WFO5002〕、.NET 10 では正式) |
+|---|---|---|
+| 後続の処理 | 答えが出るまで次の行へ進まない | `await` の後ろは答えが出てから実行される |
+| 呼び出し元のメソッド | 呼び出しスタックに残ったまま、その上でモーダルループが回る | `await` でいったん呼び出し元へ戻り、答えが出てから再開する |
+| 画面の再描画・タイマー・投稿されたコールバック (`await` の後など) | 通常は動く (モーダルループがメッセージを処理する) | 通常は動く (`ShowDialogAsync` も内部では同期の `Form.ShowDialog` を実行し、そのモーダルループがメッセージを処理する) |
+| モーダルで無効になったウィンドウの操作 | できない | できない |
+
+どちらでも、表示中に UI スレッドで長い処理やブロッキング (別の処理の `.Wait()` など) が起きれば応答しなくなります。違いは「呼び出し元がどう待ち、どこで再開するか」で、UI がメッセージを処理するかどうかではありません。WinForms の `ShowDialogAsync` は、呼び出し時の `SynchronizationContext.Current` に `ShowDialog` の実行を投稿して `Task` を返す実装です。
+
+同期版を選んでいる理由: `CanClose` のように閉じてよいかをその場で返す必要がある箇所では、同期の確認ならそのまま答えを返せます (非同期の確認では、いったん閉じるのを止め、答えの後で閉じ直す必要があります)。また確認の呼び出しが戻ってくるまで処理が進まないので、Presenter のコードとテスト (`FakeMessageService` で答えを用意する) が単純になります。保存など時間のかかる処理は async のアクションハンドラや `CanCloseAsync` で書けます。表示中はタイマーや非同期処理の続きが動くので、それらが同じデータを変えたり別のダイアログを出したりしないよう注意します (再入)。
+
+ワーカースレッド (`Task.Run` の中) から `Messages` を呼ぶと、開いている Form を通じて UI スレッドへ `Invoke` し、ワーカーは答えを待ちます。Form が 1 つもない場合や、Form が閉じて `Invoke` できなかった場合は、呼び出したスレッドで表示します。UI スレッドへの `Invoke` を必要とするワーカーを、その UI スレッドで `.Wait()` / `.Result` によって待つとデッドロックするため、`await` で待ちます ([Platform Services](Reference-Platform-Services#imessageservice--メッセージダイアログ))。なお `Form.ShowDialogAsync` を通常の `Task.Run` の中 (同期コンテキストなし) から呼ぶと、そのワーカー上に WinForms の同期コンテキストが作られて表示処理がそこへ投稿されるため、メッセージループのないワーカーでは実行されず完了しません。UI スレッドから呼びます。トースト (`Toasts`) はワーカースレッドから呼べます。
+
 ### Q. Presenter の中で `await` してもよいですか?
 
-A. はい。`async void` の ViewAction ハンドラがフレームワークでサポートされる標準パターンです。詳しくは [HowTo: 非同期処理を扱う](HowTo-Handle-Async-Operations) を参照。
+A. はい。ViewAction ハンドラを `async Task` で書いて `Dispatcher.Register` に渡すのが標準パターンです (`async void` にはしない)。実行中のアクションは自動で無効化され、失敗はログに出ます。初期ロードは `OnInitializeAsync`、閉じる前の保存は `CanCloseAsync` をオーバーライドします。詳しくは [HowTo: 非同期処理を扱う](HowTo-Handle-Async-Operations) を参照。
 
 ### Q. Presenter を `Dispose` するタイミングは?
 
@@ -118,15 +137,15 @@ A. 不要です。Presenter からは `Messages` プロパティで直接アク�
 
 ### Q. `Microsoft.Extensions.DependencyInjection` を使えますか?
 
-A. はい、オプションで `WinformsMVP.DependencyInjection` パッケージを併用すれば統合できます (`net48` 以降)。詳しくは [Dependency Injection § M.E.DI との統合](Reference-DependencyInjection#medi-との統合) を参照。
+A. はい、オプションで `Kibinago.DependencyInjection` パッケージを併用すれば統合できます (`net472` / `net10.0-windows`)。詳しくは [Dependency Injection § M.E.DI との統合](Reference-DependencyInjection#medi-との統合) を参照。
 
 ### Q. ロギングはどう設定しますか?
 
 A. 3 通りあります。
 
 1. **何もしない** — デフォルトの `NullLoggerFactory` で出力なし
-2. **`DebugLoggerFactory` を使う** — VS の Debug ウィンドウに出力。`net40` 対応
-3. **M.E.L. アダプタ経由で本格的なロギング** — App Insights / Seq / Serilog 等を接続。`net48` 専用
+2. **`DebugLoggerFactory` を使う** — `Trace` 経由で VS の出力ウィンドウ等に出力 (Release ビルドでも有効)
+3. **M.E.L. アダプタ経由で本格的なロギング** — App Insights / Seq / Serilog 等を接続 (全ターゲットで利用可)
 
 詳しくは [Logging](Reference-Logging) を参照。
 
@@ -136,11 +155,11 @@ A. 3 通りあります。
 
 ### Q. ダーティチェック (未保存の変更があるとき確認ダイアログ) を実装したい
 
-A. Presenter で `CanClose(CloseReason reason)` を override して `false` を返すことで閉じをブロックします。Forms にクローズコードを書く必要はありません。詳しくは [HowTo: ウィンドウクローズを扱う](HowTo-Handle-Window-Closing) を参照。
+A. Presenter で `CanClose(CloseReason reason)` を override して `false` を返すことで閉じをブロックします。X だけでなく Presenter の `RequestClose` (「閉じる」ボタン) も同じゲートを通ります。Forms にクローズコードを書く必要はありません。詳しくは [HowTo: ウィンドウクローズを扱う](HowTo-Handle-Window-Closing) を参照。
 
 ### Q. ダイアログから業務結果を返したい
 
-A. 基底 `RequestClose(result, InteractionStatus.Ok)` を呼びます — インターフェイスの実装は不要です。`TResult` は引数から推論されます。呼び出し側は `Navigator.For(presenter).ShowAsModal<TResult>()` で `InteractionResult<TResult>` を受け取ります。詳しくは [Window Closing Model](Concept-Window-Closing-Model) を参照。
+A. 基底 `RequestClose(result, InteractionStatus.Ok)` を呼びます — インターフェイスの実装は不要です (`CanClose` を通るので、変更追跡をしているなら保存後に `AcceptChanges()` してから呼びます)。`TResult` は引数から推論されます。呼び出し側は `Navigator.For(presenter).ShowAsModal<TResult>()` で `InteractionResult<TResult>` を受け取ります。詳しくは [Window Closing Model](Concept-Window-Closing-Model) を参照。
 
 ### Q. `ShowAsModal` の戻り値で 3 つの型引数を毎回書くのが面倒です
 
@@ -166,10 +185,10 @@ A. 不要です。Presenter は WinForms に依存しないので、UI スレッ
 
 ### Q. `MessageBox` の確認ダイアログをテストできますか?
 
-A. はい。`MockMessageService.ConfirmYesNoResult = true/false` で戻り値を制御できます。
+A. はい。`Kibinago.Testing` の `FakeMessageService` (`TestServices.CreateFakes()` の `fakes.Messages`) に答えを用意します。
 
 ```csharp
-_platform.MessageService.ConfirmYesNoResult = false;   // No を選択
+_fakes.Messages.EnqueueYesNo(false);   // 次の ConfirmYesNo に No と答える
 _view.Binder.Dispatch(StandardActions.Delete);
 Assert.False(_view.WasDeleted);
 ```
@@ -178,7 +197,7 @@ Assert.False(_view.WasDeleted);
 
 ### Q. テストで View を実体化する必要がありますか?
 
-A. 不要です。`MockXxxView` を実装してインターフェイス越しにテストします。サンプルは `tests/WinformsMVP.Samples.Tests/Mocks/` を参照。
+A. 不要です。`MockXxxView` を実装してインターフェイス越しにテストします。モック View は `CapturingActionBinder` (`Kibinago.Testing`) を公開して、テストからアクションを Dispatch します。サンプルは [`tests/Kibinago.Samples.Tests/Mocks/`](https://github.com/VoidAxon/winforms-mvp/tree/master/tests/Kibinago.Samples.Tests/Mocks) を参照。
 
 ---
 
@@ -188,12 +207,15 @@ A. 不要です。`MockXxxView` を実装してインターフェイス越しに
 
 A.
 
-- メインパッケージ (`WinformsMVP`) — `net40` および `net48` のマルチターゲット
-- オプションパッケージ (`WinformsMVP.DependencyInjection`) — `net48` のみ
+- コアパッケージ (`Kibinago.Core`) — `netstandard2.0` (WinForms 非参照。Presenter・ViewAction ディスパッチャ・サービスインターフェイス等)
+- メインパッケージ (`Kibinago`) — `net472` および `net10.0-windows` のマルチターゲット (WinForms 実装、Core に依存)
+- オプションパッケージ (`Kibinago.DependencyInjection`) — `net472` および `net10.0-windows`
+
+最低バージョンは .NET Framework 4.7.2 です。`net40` のサポートは終了しました。
 
 ### Q. .NET 5/6/7/8 で使えますか?
 
-A. 現時点では .NET Framework 専用です。.NET (Core 系) 対応は将来的に検討予定です。
+A. モダン .NET 向けには `net10.0-windows` をターゲットにしています (.NET 10 以降、Windows)。.NET 5〜9 専用のビルドはありません。なお `Kibinago.Core` は `netstandard2.0` なので、Presenter だけを切り出したライブラリやそのテストはどのランタイムでもビルドできます。
 
 ### Q. Visual Studio のフォームデザイナは使えますか?
 
